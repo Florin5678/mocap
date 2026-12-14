@@ -330,8 +330,10 @@ def write_report(session: Session, root: Path, labels: list[str] | None = None) 
     results = [trial_qa(session, root, t.label) for t in session.active_trials
                if not labels or t.label in labels]
     layout.qa.mkdir(parents=True, exist_ok=True)
+    findings = {t.label: t.findings for t in session.trials if t.findings}
     atomic_write_text(layout.qa / "qa.json", json.dumps({
-        "thresholds": THRESHOLDS, "trials": [r.to_dict() for r in results]}, indent=2) + "\n")
+        "thresholds": THRESHOLDS, "trials": [{**r.to_dict(), "findings": findings.get(r.label, "")}
+                                             for r in results]}, indent=2) + "\n")
 
     def badge(lt):
         return (f'<span style="background:{LIGHT_COLOR[lt]};color:#fff;padding:1px 6px;border-radius:3px">'
@@ -352,6 +354,9 @@ def write_report(session: Session, root: Path, labels: list[str] | None = None) 
         parts.append("</table>")
         if r.warnings:
             parts.append("<ul>" + "".join(f"<li>{html.escape(w)}</li>" for w in r.warnings) + "</ul>")
+        if findings.get(r.label):
+            parts.append("<h3>Findings</h3><div style='white-space:pre-wrap;background:#f6f6f6;padding:8px'>"
+                         f"{html.escape(findings[r.label])}</div>")
         if r.preview:
             parts.append(f"<p><a href='{Path(r.preview).name}'>Open the 3D preview</a></p>")
     parts.append("<h3>Thresholds (good / check)</h3><ul>" + "".join(

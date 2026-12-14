@@ -92,7 +92,8 @@ def test_sample_data_in_gui(qtbot, tmp_path, monkeypatch):
     win.open_session(root)
     hub = win.section("session")
     assert win.current_page() is hub and win.badges()["cameras"] == win.badges()["layouts"] == "✓"
-    assert "consent" in hub.cells["1"][0].text().lower() and not hub.cells["1"][1].isEnabled()
+    hub.table.selectRow(0)
+    assert "consent" in hub.cells["1"].text().lower() and not hub.runnable("1")
     win.go("participants")
     people = win.section("participants")
     headers = [people.table.horizontalHeaderItem(c).text() for c in range(people.table.columnCount())]
@@ -100,9 +101,10 @@ def test_sample_data_in_gui(qtbot, tmp_path, monkeypatch):
     box.setCurrentIndex(box.findData("delete"))
     qtbot.waitUntil(lambda: win.session.participant("1").consent.attested)
     win.go("session")
-    assert hub.cells["1"][1].isEnabled(), hub.cells["1"][0].text()
+    assert hub.runnable("1") and hub.run_button.isEnabled(), hub.cells["1"].text()
+    hub.table.selectRow(0)
     shot(win, "80_sample_run")
-    hub.cells["1"][1].click()  # Run this trial
+    hub.run_button.click()  # Run selected (1)
     qtbot.waitUntil(lambda: not win.busy, timeout=1200000)
     assert win.session.run_state.trial_status["1"] == "done", win.session.run_state
     win.go("results")

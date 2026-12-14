@@ -6,6 +6,7 @@ import shutil
 
 import numpy as np
 import pytest
+from PySide6.QtWidgets import QCheckBox
 
 from mocapapp.cli.main import main
 from mocapapp.core import outputs
@@ -177,7 +178,8 @@ def test_viewer_shows_and_compares_trials(qtbot, tmp_path, monkeypatch):
 
     res.tabs.setCurrentIndex(2)  # Data
     assert v.ticked() == ["arm_flex_r", "elbow_flex_r"] and v.table_model.columnCount() == 3
-    v.compare_box.setChecked(True)
+    v.set_compared(["2"])  # Compare trials ...: trial 2 ticked in the drop-down list
+    assert v.compare_button.text() == "Compare trials (2) ..."
     assert len(v.axes.get_lines()) == 5  # 2 columns x 2 trials + the time cursor
     assert "(trial 2)" in v.summary.text() and "max 99.7" in v.summary.text()
     v.speed_plot_box.setChecked(True)
@@ -207,6 +209,7 @@ def test_viewer_shows_and_compares_trials(qtbot, tmp_path, monkeypatch):
     v.leaf("Hip X").setCheckState(0, Qt.CheckState.Checked)
     assert "Hip X" in v.ticked()
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "out.csv"), ""))
+    v.set_compared([])  # this trial alone (compared trials: one file with a trial column, see the import test)
     v.save_csv()
     assert (tmp_path / "out.csv").read_text(encoding="utf-8").startswith("time (s),Hip X (m)")
 
@@ -294,13 +297,26 @@ def test_import_pose2sim_data_in_results(qtbot, tmp_path, monkeypatch):
     _shot(win, "import_quality")
 
     res.tabs.setCurrentIndex(2)  # Data: the imported angles, compared with the project's trials
-    v.compare_box.setChecked(True)
+    v._fill_compare()  # the drop-down list: one tick box per trial, the one shown ticked and fixed
+    boxes = v.compare_menu.actions()[0].defaultWidget().findChildren(QCheckBox)
+    assert [b.isChecked() for b in boxes] == [False, False, True, False] and not boxes[2].isEnabled()
+    [b.setChecked(True) for b in boxes if b.isEnabled()]  # every trial, as with All
+    assert v.compared == ["1", "2", "i2"] and v.compare_button.text() == "Compare trials (4) ..."
     assert "(P2S/trial_a)" in v.summary.text() and "(trial 2)" in v.summary.text()
     assert "max 120" in v.summary.text()
     _shot(win, "import_compare")
     asked = []
     monkeypatch.setattr(QFileDialog, "getSaveFileName",
                         lambda *a, **k: (asked.append(a[2]), (str(tmp_path / "a.csv"), ""))[1])
+    v.save_csv()  # the compared trials in one file, the trial in the first column
+    rows = (tmp_path / "a.csv").read_text(encoding="utf-8").splitlines()
+    assert asked == [str(root / "compare_4_trials_joint_angles.csv")]
+    assert rows[0].startswith("trial,time (s),")  # trial_b has no joint angles: three trials in the file
+    assert [*dict.fromkeys(r.split(",")[0] for r in rows[1:])] == [
+        "Imported: P2S/trial_a", f"Trial 1 ({load_session(root).trial('1').code})",
+        f"Trial 2 ({load_session(root).trial('2').code})"]
+    v.set_compared([])
+    asked.clear()
     v.save_csv()
     assert asked == [str(p2s.resolve() / "trial_a" / "trial_a_joint_angles.csv")] and (tmp_path / "a.csv").is_file()
 

@@ -18,3 +18,23 @@ def test_cameras_are_matched_by_last_number_not_by_name():
     # The app must therefore write Calib_scene.toml in cam01, cam02, ... order.
     names = ["cam10_json", "cam02_json", "cam01_json"]
     assert sort_stringlist_by_last_number(names) == ["cam01_json", "cam02_json", "cam10_json"]
+
+
+def test_person_combinations_use_positions_in_the_file(tmp_path):
+    """The tracker keeps lost people as empty (all-NaN) entries. Pose2Sim numbered the detected people 0..n-1, which
+    pointed at those empty entries, so the real person was never tried (P&A pilot trial 13: person at entry ~83)."""
+    import json
+
+    import numpy as np
+    from Pose2Sim.personAssociation import persons_combinations
+
+    empty = {"pose_keypoints_2d": [float("nan")] * 9}
+    real = {"pose_keypoints_2d": [100.0, 200.0, 0.9] * 3}
+    files = []
+    for name, people in (("cam01", [empty, empty, real]), ("cam02", [real, empty, real]), ("cam03", [empty])):
+        f = tmp_path / f"{name}.json"
+        f.write_text(json.dumps({"people": people}))
+        files.append(f)
+    combos = persons_combinations(files)
+    assert combos[:, :2].tolist() == [[2.0, 0.0], [2.0, 2.0]]
+    assert np.all(np.isnan(combos[:, 2]))  # nobody in cam03

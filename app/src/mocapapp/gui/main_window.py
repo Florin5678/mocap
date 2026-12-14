@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from mocapapp import CITATION, __version__
+from mocapapp.core import workflow
 from mocapapp.core.session import Session, load_session, save_session
 from mocapapp.core.texts import s
 from mocapapp.gui.common import (
@@ -340,9 +341,16 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             error_box(self, "Cannot open project", f"{root} is not a readable project folder: {exc}")
             return False
+        try:
+            repaired = workflow.repair_camera_positions(session, root)
+        except Exception:  # noqa: BLE001 - never stop a project from opening; the layout's warning still shows
+            repaired = []
         self.project = None
         self.set_session(root, session)
         self.go("session")
+        if repaired:
+            QMessageBox.information(self, "Camera positions corrected", "\n\n".join(repaired) + "\n\nTrials of "
+                                    "these layouts that already ran are marked out of date: run them again.")
         return True
 
     def make_sample(self) -> None:
@@ -526,7 +534,8 @@ class MainWindow(QMainWindow):
         for k, section in enumerate(self.sections):
             item = self.sidebar.item(k)
             badge = badges.get(section.key, "")
-            item.setText(f"{section.title}    {badge}" if badge else section.title)
+            shown = "" if badge == "✓" else badge  # only what is still to do (0.2.0: no ticks next to the names)
+            item.setText(f"{section.title}    {shown}" if shown else section.title)
             item.setToolTip({"✓": "Nothing to do here"}.get(badge, badge))
             flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
             item.setFlags(flags if self.reachable(k) else Qt.ItemFlag.NoItemFlags)

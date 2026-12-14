@@ -339,3 +339,161 @@ def scroll(widget: QWidget) -> QScrollArea:
 def selected_rows(view) -> list[int]:
     """Rows selected in a table or list, top to bottom."""
     return sorted({i.row() for i in view.selectedIndexes()})
+
+
+# ---------- waiting for slow work with a progress window (0.2.0) ----------
+
+class _Worker(QThread):
+    step = Signal(int, int, str)  # done, total (0: unknown), text
+
+    def __init__(self, fn: Callable, args: tuple, kwargs: dict):
+        super().__init__()
+        self.fn, self.args, self.kwargs = fn, args, kwargs
+        self.result, self.error = None, None
+
+    def run(self) -> None:
+        try:
+            self.result = self.fn(*self.args, **self.kwargs)
+        except BaseException as exc:  # noqa: BLE001 - raised again in the GUI thread, where the caller handles it
+            self.error = exc
+
+
+class _InputBlock(QObject):
+    """While the app waits, clicks and keys go nowhere (the progress window has no buttons)."""
+
+    BLOCKED = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+               QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Wheel, QEvent.Type.ShortcutOverride,
+               QEvent.Type.Close}
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt name)
+        return event.type() in self.BLOCKED
+
+
+class _Steps(QObject):
+    """Lives in the GUI thread: the worker's steps reach the progress window through it (queued)."""
+
+    def __init__(self, dialog):
+        super().__init__()
+        self.dialog = dialog
+
+    def show(self, done: int, total: int, text: str) -> None:
+        if total > 0:
+            self.dialog.setMaximum(total)
+            self.dialog.setValue(min(done, total))
+        if text:
+            self.dialog.setLabelText(text)
+
+
+def wait_for(parent: QWidget | None, text: str, fn: Callable, *args, progress: bool = False, **kwargs):
+    """Run fn(*args, **kwargs) in a worker thread and return its result (or raise its exception) as if it ran here.
+    The window keeps drawing; after half a second a progress window says what is happening, with a bar when fn
+    takes a `progress(done, total, text)` callable (progress=True). Clicks and keys wait meanwhile."""
+    from PySide6.QtCore import QEventLoop, Qt
+    from PySide6.QtWidgets import QProgressDialog
+
+    worker = _Worker(fn, args, kwargs)
+    if progress:
+        kwargs["progress"] = worker.step.emit
+    dialog = QProgressDialog(text, "", 0, 0, parent)
+    dialog.setCancelButton(None)
+    dialog.setWindowTitle("Please wait")
+    dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dialog.setAutoClose(False)
+    dialog.setAutoReset(False)
+    dialog.setMinimumWidth(420)
+    dialog.setMinimumDuration(500)
+    steps = _Steps(dialog)
+    worker.step.connect(steps.show)
+    loop = QEventLoop()
+    worker.finished.connect(loop.quit)
+    block = _InputBlock()
+    app = QApplication.instance()
+    app.installEventFilter(block)
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        worker.start()
+        if not worker.isFinished():
+            loop.exec()
+        worker.wait()
+    finally:
+        QApplication.restoreOverrideCursor()
+        app.removeEventFilter(block)
+        dialog.close()
+        dialog.deleteLater()
+        worker.deleteLater()
+    if worker.error is not None:
+        raise worker.error
+    return worker.result
+
+
+# ---------- a date with a calendar (0.2.0) ----------
+
+class DateField(QWidget):
+    """A date as YYYY-MM-DD: clicking the field opens a calendar to pick the day; it can also be typed, or cleared
+    (empty: the caller's default, e.g. the day the videos were recorded)."""
+
+    def __init__(self, value: str = "", placeholder: str = "", parent: QWidget | None = None):
+        from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QToolButton
+
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(value)
+        self.edit.setPlaceholderText(placeholder)
+        self.edit.installEventFilter(self)
+        self.button = QToolButton()
+        self.button.setText("Calendar ...")
+        self.button.setToolTip("Pick the day in a calendar.")
+        self.button.clicked.connect(self.pick)
+        self.editingFinished = self.edit.editingFinished
+        row.addWidget(self.edit, 1)
+        row.addWidget(self.button)
+        self.popup = None
+
+    def text(self) -> str:
+        return self.edit.text()
+
+    def setText(self, value: str) -> None:  # noqa: N802 (Qt name)
+        self.edit.setText(value)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt name)
+        if obj is self.edit and event.type() == QEvent.Type.MouseButtonRelease and self.edit.isEnabled():
+            self.pick()
+        return False
+
+    def pick(self) -> None:
+        """The calendar under the field; choosing a day fills it in."""
+        from PySide6.QtCore import QDate, Qt
+        from PySide6.QtWidgets import QCalendarWidget, QPushButton, QVBoxLayout
+
+        if self.popup is not None and self.popup.isVisible():
+            return
+        popup = QFrame(self, Qt.WindowType.Popup)
+        popup.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(popup)
+        layout.setContentsMargins(4, 4, 4, 4)
+        calendar = QCalendarWidget()
+        calendar.setGridVisible(True)
+        day = QDate.fromString(self.edit.text().strip(), "yyyy-MM-dd")
+        calendar.setSelectedDate(day if day.isValid() else QDate.currentDate())
+        clear = QPushButton("No date (clear)")
+        layout.addWidget(calendar)
+        layout.addWidget(clear)
+
+        def chosen(d) -> None:
+            self.edit.setText(d.toString("yyyy-MM-dd"))
+            popup.close()
+            self.edit.editingFinished.emit()
+
+        def cleared() -> None:
+            self.edit.clear()
+            popup.close()
+            self.edit.editingFinished.emit()
+
+        calendar.clicked.connect(chosen)
+        calendar.activated.connect(chosen)
+        clear.clicked.connect(cleared)
+        popup.move(self.edit.mapToGlobal(self.edit.rect().bottomLeft()))
+        self.popup = popup
+        self.calendar = calendar
+        popup.show()

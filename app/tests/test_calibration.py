@@ -121,6 +121,30 @@ def test_extrinsics_flags_bad_point_and_mirrored_axes():
     assert res.status == "fail" and any("flip Y" in w for w in res.warnings)
 
 
+def test_extrinsics_keeps_the_points_in_front_of_the_camera():
+    """P&A pilot, Layout 3 cam02 (8 points): the plain solve fits best (24 px) with every point behind the camera,
+    on the far side of the room, and broke every trial of the layout. The fit in front (29 px) is the real one."""
+    from mocapapp.core.calibration.scene_points import Scene
+
+    points = {"wall floor border": (-0.885, -0.05, -0.065), "big wall border closest": (-0.9, -0.42, 0.585),
+              "socket": (-0.9, 0.33, 0.705), "big wall border far": (-0.9, -1.28, 0.735),
+              "whiteboard down": (-0.95, -0.05, 0.91), "whiteboard left": (-0.95, -0.57, 1.35),
+              "whiteboard right": (-0.95, 0.33, 1.6), "left table": (0.4, -0.95, 0.715),
+              "right table side": (-0.28, 1.05, 0.715), "right table corner": (0.35, 1.05, 0.715)}
+    scene = Scene.model_validate({"points": [{"label": k, "x": x, "y": y, "z": z} for k, (x, y, z) in points.items()]})
+    uv = {"wall floor border": (717.4, 752.4), "big wall border closest": (548.3, 503.6), "socket": (913.8, 429.7),
+          "big wall border far": (149.7, 433.6), "whiteboard down": (682.5, 330.5), "whiteboard left": (412.2, 106.9),
+          "whiteboard right": (None, None), "left table": (None, None), "right table side": (1238.4, 424.1),
+          "right table corner": (1194.6, 441.0)}
+    K = [[1495.06, 0.0, 928.73], [0.0, 1511.40, 590.92], [0.0, 0.0, 1.0]]
+    D = [0.06927, -0.20336, 0.00292, -0.00335]
+    res = ex.solve_camera("cam02", scene, [ex.Click(k, u, v) for k, (u, v) in uv.items()], K, D)
+    objp = np.array([points[k] for k, (u, _v) in uv.items() if u is not None])
+    assert np.all(ex.depths(objp, res.rotation, res.translation) > 0)
+    np.testing.assert_allclose(res.camera_position, [1.96, 1.1, 0.9], atol=0.1)
+    assert 25 < res.rms_px < 32 and not any("behind the camera" in w for w in res.warnings)
+
+
 def test_extrinsics_needs_six_points():
     scene = good_scene()
     r, t = look_at(np.array([-2.0, -1.5, 1.6]), [1.5, 1.0, 0.6])

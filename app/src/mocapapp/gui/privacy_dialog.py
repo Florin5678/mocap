@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from mocapapp.core import deletion
 from mocapapp.core.session import Session
-from mocapapp.gui.common import badge, clear_table, error_box, fit_rows, para, readonly
+from mocapapp.gui.common import badge, clear_table, error_box, fit_rows, para, readonly, wait_for
 
 
 def plan_html(plan: deletion.DeletionPlan) -> str:
@@ -52,16 +52,22 @@ def plan_html(plan: deletion.DeletionPlan) -> str:
 
 
 class DeleteDialog(QDialog):
-    """Shows one deletion plan; deletes only after the exact list was shown and (if needed) the code typed."""
+    """Shows one deletion plan; deletes only after the exact list was shown and (if needed) the code typed.
+    scope "trial" takes several trials (labels): one list, one confirmation (0.2.0). The files are deleted in the
+    background with a progress bar."""
 
     def __init__(self, parent: QWidget, session: Session, root: Path, scope: str, label: str | None = None,
-                 after_run: bool = False):
+                 after_run: bool = False, labels: list[str] | None = None):
         super().__init__(parent)
+        self.labels = list(labels or ([label] if label else []))
+        label = label or (self.labels[0] if self.labels else None)
         self.session, self.root, self.scope, self.label, self.after_run = session, root, scope, label, after_run
         self.result_: deletion.DeletionResult | None = None
         trial = session.trial(label) if label else None
+        several = len(self.labels) > 1
         titles = {"raw": f"Delete raw footage of trial {label} ({trial.code if trial else ''})",
-                  "trial": f"Delete trial {label} ({trial.code if trial else ''}) with its data",
+                  "trial": f"Delete trials {', '.join(self.labels)} with their data" if several else
+                           f"Delete trial {label} ({trial.code if trial else ''}) with its data",
                   "participant": f"Delete all data of participant {trial.participant if trial else ''} "
                                  f"({trial.code if trial else ''})",
                   "session": f"Delete the whole session {root.name}"}
@@ -70,16 +76,17 @@ class DeleteDialog(QDialog):
         layout = QVBoxLayout(self)
         intro = {"raw": "The working copies of the videos and everything derived from them that shows or traces "
                         "the person are deleted. The 3D results are kept.",
-                 "trial": "The trial is removed from the session with everything made from it: working copies of "
-                          "its videos, keypoints, 3D results, joint angles, QA and exported files. The "
-                          "participant's other trials are not affected.",
+                 "trial": ("These trials are" if several else "The trial is") + " removed from the session "
+                          "with everything made from " + ("them" if several else "it") + ": working copies of the "
+                          "videos, keypoints, 3D results, joint angles, QA and exported files. The participants' "
+                          "other trials are not affected.",
                  "participant": "Use this when a participant withdraws consent: the raw footage of every trial of "
                                 "theirs and every result computed from it are deleted. Other participants are not "
                                 "affected.",
                  "session": "Everything in the session folder is deleted, for every participant."}[scope]
         layout.addWidget(para(f"<b>{html.escape(intro)}</b>"))
         self.originals = QCheckBox("Also delete the original recordings in the camera folders"
-                                   + (" (you will type the pseudonym)" if scope != "session" else ""))
+                                   + (" (you will type the pseudonym)" if scope in ("raw", "participant") else ""))
         self.originals.toggled.connect(self._replan)
         layout.addWidget(self.originals)
         self.view = QTextBrowser()
@@ -102,17 +109,19 @@ class DeleteDialog(QDialog):
         self.plan: deletion.DeletionPlan | None = None
         self._replan()
 
+    def _make_plan(self, orig: bool) -> deletion.DeletionPlan:
+        if self.scope == "raw":
+            return deletion.plan_raw(self.session, self.root, self.label, orig, after_run=self.after_run)
+        if self.scope == "trial":
+            return deletion.plan_trials(self.session, self.root, self.labels, orig)
+        if self.scope == "participant":
+            return deletion.plan_participant(self.session, self.root, self.label, orig)
+        return deletion.plan_session(self.session, self.root, orig)
+
     def _replan(self) -> None:
         orig = self.originals.isChecked()
-        try:
-            if self.scope == "raw":
-                self.plan = deletion.plan_raw(self.session, self.root, self.label, orig, after_run=self.after_run)
-            elif self.scope == "trial":
-                self.plan = deletion.plan_trial(self.session, self.root, self.label, orig)
-            elif self.scope == "participant":
-                self.plan = deletion.plan_participant(self.session, self.root, self.label, orig)
-            else:
-                self.plan = deletion.plan_session(self.session, self.root, orig)
+        try:  # listing a large folder takes a moment: a progress window instead of a frozen one
+            self.plan = wait_for(self, "Listing the files and their sizes ...", self._make_plan, orig)
         except deletion.DeletionError as exc:
             self.plan = None
             self.view.setHtml(f"<p>{html.escape(str(exc))}</p>")
@@ -122,8 +131,9 @@ class DeleteDialog(QDialog):
         need = self.plan.confirm_text
         self.confirm_row.setVisible(need is not None)
         if need:
-            what = "the session folder name" if self.scope == "session" else "the pseudonym"
-            self.confirm_label.setText(f"To confirm, type {what} <b>{html.escape(need)}</b>:")
+            what = "the session folder name " if self.scope == "session" else \
+                "" if need.endswith(" trials") else "the pseudonym "  # trials of several participants: "3 trials"
+            self.confirm_label.setText(f"To confirm, type {what}<b>{html.escape(need)}</b>:")
         self._update_button()
 
     def _update_button(self) -> None:
@@ -139,8 +149,9 @@ class DeleteDialog(QDialog):
                 self, "Delete permanently?", f"Delete {len(self.plan.items)} item(s), "
                 f"{deletion.human_size(self.plan.size())}? This cannot be undone.") != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self.result_ = deletion.execute(self.plan, self.session, self.confirm_edit.text())
+        try:  # in the background, with a progress bar: thousands of keypoint files take a while
+            self.result_ = wait_for(self, "Deleting ...", deletion.execute, self.plan, self.session,
+                                    self.confirm_edit.text(), progress=True)
         except deletion.DeletionError as exc:
             error_box(self, "Not deleted", str(exc))
             return
@@ -186,10 +197,16 @@ class ParticipantDataDialog(QDialog):
         layout.addLayout(row)
         self.refresh()
 
+    def _sizes(self) -> dict[str, int]:
+        """Bytes of raw footage still stored, per trial (worker thread)."""
+        return {t.label: deletion.plan_raw(self.session, self.root, t.label).size() for t in self.session.trials
+                if not t.withdrawn_at and not t.raw_deleted_at}
+
     def refresh(self) -> None:
         notes = deletion.reminders(self.session)
         self.reminder.setText("".join(f"<p>{badge('action', 'Reminder')} {html.escape(n)}</p>" for n in notes))
         self.reminder.setVisible(bool(notes))
+        sizes = wait_for(self.win, "Adding up the stored footage ...", self._sizes)
         clear_table(self.table)
         trials = self.session.trials
         self.table.setRowCount(len(trials))
@@ -204,8 +221,7 @@ class ParticipantDataDialog(QDialog):
             elif t.raw_deleted_at:
                 state = f"deleted {t.raw_deleted_at[:10]}"
             else:
-                plan = deletion.plan_raw(self.session, self.root, t.label)
-                state = f"stored ({deletion.human_size(plan.size())})"
+                state = f"stored ({deletion.human_size(sizes.get(t.label, 0))})"
             self.table.setItem(r, 3, readonly(state))
             if t.withdrawn_at:
                 continue

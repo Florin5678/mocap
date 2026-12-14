@@ -50,6 +50,8 @@ OPTIONAL = (("resolution", "Resolution", "e.g. 1920x1080"), ("zoom", "Zoom", "e.
             ("fps", "Frame rate", "e.g. 60"), ("notes", "Notes", ""))
 RESULT_WORD = {"ok": "PASS", "warn": "CHECK (usable)", "fail": "FAIL"}
 
+LAYOUTS, ADVICE = 8, 9  # columns of the cameras table
+LAYOUTS_WIDTH = 150
 CAL_ERRORS = (SetupError, service.CalibrationStepError, KeyError, ValueError, OSError)
 
 
@@ -254,6 +256,11 @@ class CamerasSection(Section):
                 if c == 2 and cam.intrinsic:
                     item.setToolTip(cam.intrinsic.file)
                 self.table.setItem(r, c, item)
+        # Layouts narrow and Advice wide, both wrapped (0.2.0): the advice is the long text worth reading
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(LAYOUTS, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(LAYOUTS, LAYOUTS_WIDTH)
+        header.setSectionResizeMode(ADVICE, QHeaderView.ResizeMode.Stretch)
         self.table.resizeRowsToContents()
         self.board.setEnabled(not imported)
         self._enable()

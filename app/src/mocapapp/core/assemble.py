@@ -63,15 +63,21 @@ def input_sources(session: Session, root: Path, labels: list[str] | None = None)
     if labels is None:
         used_cams |= {c.id for c in session.cameras}
     sources: list[tuple[Path, Path]] = []
+    def calib(src: str, dst: Path) -> None:
+        src_path = Path(src)
+        if dst.is_file() and (not src_path.is_file() or src_path.resolve() == dst.resolve()):
+            return  # the original is gone, or the copy itself was chosen: the copy stays as it is
+        sources.append((src_path, dst))
+
     for cam in session.cameras:
         if cam.intrinsic is not None and cam.id in used_cams:
-            sources.append((Path(cam.intrinsic.file), layout.camera_input(cam.id)))
+            calib(cam.intrinsic.file, layout.camera_input(cam.id))
     for lay in session.layouts:
         if lay.id not in used_layouts:
             continue
         for lc in lay.cameras:
             if lc.extrinsic is not None:
-                sources.append((Path(lc.extrinsic.file), layout.layout_input(lay.id, lc.camera)))
+                calib(lc.extrinsic.file, layout.layout_input(lay.id, lc.camera))
     for trial in trials:
         for _slot, cam, _lc in session.trial_cameras(trial.label):
             f = trial.videos.get(cam.id)
@@ -120,6 +126,9 @@ def prepare_inputs(plan: Plan, report: Report, progress: Progress = print) -> di
                       f"{plan.bytes_free / 1e9:.1f} GB free. Free up space or choose another output folder.")
     done = {}
     for i, (src, dst, _how) in enumerate(plan.jobs, 1):
+        if dst.exists() and Path(src).resolve() == dst.resolve():
+            done[str(dst)] = "existing"  # the project's own copy was chosen: never delete it to copy it again
+            continue
         rate = plan.fps.get(dst)
         stamp = _source_stamp(src, rate)
         stamp_file = dst.with_name(dst.name + ".source")
@@ -143,15 +152,16 @@ def _source_stamp(src: Path, fps: float | None) -> str:
 
 
 def _same_source(old: str, new: str, frame_rate: bool) -> bool:
-    """The copy was made from this file. A calibration video's copy counts whatever frame rate it was made at
+    """The copy was made from this file: same path and same size. The modification time is not compared: moving
+    a folder away and back, or downloading it again from a cloud drive, changes it (P&A pilot: every calibration
+    video would have been converted again). A calibration video's copy counts whatever frame rate it was made at
     (0.1.x converted them to the trials' rate), so its calibration stays valid."""
-    if frame_rate:
-        return old == new
     try:
         a, b = json.loads(old), json.loads(new)
     except json.JSONDecodeError:
         return False
-    return {k: v for k, v in a.items() if k != "fps"} == {k: v for k, v in b.items() if k != "fps"}
+    keys = ("source", "size", "fps") if frame_rate else ("source", "size")
+    return all(a.get(k) == b.get(k) for k in keys)
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:

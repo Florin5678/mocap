@@ -44,8 +44,10 @@ def run_gui(session: Path | None = None) -> int:
     """`session`: a session folder, its session.json, or a project file (.mocapproj)."""
     from mocapapp.gui.firstrun import first_start
     from mocapapp.gui.main_window import MainWindow
+    from mocapapp.gui.watchdog import FreezeWatch
 
     app = application()
+    watch = FreezeWatch()  # noqa: F841 - kept alive while the app runs: freezes are logged for Copy diagnostics
     first_start()
     if session is None and not start_flow():
         return 0

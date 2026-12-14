@@ -164,3 +164,19 @@ def test_report_again_reuses_unchanged_3d_files(done_session, tmp_path, monkeypa
     write_trc(trc, floor=0.3)  # a new result: read again
     r = qa.trial_qa(done_session, tmp_path, "1")
     assert reads and r.light == "red" and preview.stat().st_mtime_ns > made
+
+
+def test_findings_are_kept_and_shown_in_the_report(done_session, tmp_path):
+    """The researcher's notes on why a trial failed, reviewed in one place at the end (P&A pilot)."""
+    from mocapapp.core import workflow
+
+    label = done_session.trials[0].label
+    workflow.set_trial_info(done_session, tmp_path, label, findings="  Camera 2 was solved <behind> the scene.\n"
+                            "Fixed: solved again from the clicks.  ")
+    assert load_session(tmp_path).trial(label).findings == ("Camera 2 was solved <behind> the scene.\n"
+                                                           "Fixed: solved again from the clicks.")
+    path, _ = qa.write_report(done_session, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert "<h3>Findings</h3>" in text and "solved &lt;behind&gt; the scene" in text
+    data = json.loads((path.parent / "qa.json").read_text(encoding="utf-8"))
+    assert data["trials"][0]["findings"].startswith("Camera 2 was solved")

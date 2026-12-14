@@ -72,7 +72,7 @@ def _use_suggested(dlg):
 
 
 def _status(hub, label):
-    return hub.cells[label][0].text()
+    return hub.cells[label].text()
 
 
 def test_full_project_on_the_hub(win, tmp_path, qtbot, monkeypatch):
@@ -221,11 +221,11 @@ def test_sync_buttons_in_the_trials_table(win, tmp_path, qtbot, monkeypatch):
     hub.run_button.click()
     _idle(qtbot, win)
     assert ses.run_state.trial_status["1"] == "needs_sync_fix"
-    _state, one, fix, accept = hub.cells["1"]
-    assert "needs sync fix" in _status(hub, "1") and fix.isEnabled() and accept.isEnabled()
-    assert not one.isEnabled()  # Fix sync or Accept as is, not a plain re-run
+    _select(hub.table, [0])
+    assert "needs sync fix" in _status(hub, "1") and hub.buttons["sync"].isEnabled()
+    assert hub.buttons["accept"].isEnabled()  # Fix sync or Accept as is: the buttons above the table (0.2.0)
 
-    hub.cells["1"][3].click()  # Accept as is
+    hub.buttons["accept"].click()  # Accept as is
     _idle(qtbot, win)
     assert ses.run_state.trial_status["1"] == "done" and "done" in _status(hub, "1")
 
@@ -239,19 +239,19 @@ def test_check_sync_of_a_trial_that_failed_after_its_sync(win, tmp_path, qtbot, 
     hub.run_button.click()
     _idle(qtbot, win)
     assert ses.run_state.trial_status == {"1": "failed", "2": "done"}
-    _state, one, fix, accept = hub.cells["1"]
-    assert "failed" in _status(hub, "1") and fix.isEnabled() and one.isEnabled() and not accept.isEnabled()
+    assert "failed" in _status(hub, "1") and hub.runnable("1")
     assert "Failed in step 4 of 7 (Computing 3D positions): " in _status(hub, "1")
     _shot(win, "failed_trial")
-    assert not hub.cells["2"][2].isEnabled()
     # the toolbar takes a failed trial only when it is selected (it may have failed for another reason)
     assert not hub.buttons["sync"].isEnabled() and not hub.buttons["accept"].isEnabled()
+    _select(hub.table, [1])
+    assert not hub.buttons["sync"].isEnabled()  # trial 2 is done: its sync needs no fix
     _select(hub.table, [0])
     assert hub.buttons["sync"].isEnabled() and not hub.buttons["accept"].isEnabled()
     opened = []
     monkeypatch.setattr(runner, "sync_player", lambda _s, _r, label: opened.append(label) or True)
     fake.fail, fake.calls = set(), []
-    fix.click()
+    hub.buttons["sync"].click()
     _idle(qtbot, win)
     assert opened == ["1"] and ses.run_state.trial_status["1"] == "done"
     assert ("1", "triangulation") in fake.calls and ("1", "poseEstimation") not in fake.calls
@@ -270,13 +270,15 @@ def test_fix_sync_of_a_finished_trial(win, tmp_path, qtbot, monkeypatch):
     hub.buttons["accept"].click()  # both accepted as is
     _idle(qtbot, win)
     assert ses.run_state.trial_status == {"1": "done", "2": "done"}
-    assert hub.cells["1"][2].isEnabled() and not hub.cells["1"][3].isEnabled()
+    hub.table.clearSelection()
     assert not hub.buttons["sync"].isEnabled()  # none selected: only trials that need a sync fix
+    _select(hub.table, [0])
+    assert hub.buttons["sync"].isEnabled() and not hub.buttons["accept"].isEnabled()
     asked = []
     monkeypatch.setattr(run_bar, "confirm", lambda _w, title, text, *a: asked.append(text) or True)
     monkeypatch.setattr(runner, "sync_player", lambda _s, _r, label: True)
     fake.calls = []
-    hub.cells["1"][2].click()
+    hub.buttons["sync"].click()
     _idle(qtbot, win)
     assert "Trial(s) 1 finished already" in asked[0]
     assert [s for lb, s in fake.calls if lb == "1"] == runner.STAGES[2:] and ses.run_state.trial_status["1"] == "done"
@@ -310,8 +312,11 @@ def test_check_sync_of_several_trials_in_the_background(win, tmp_path, qtbot, mo
     assert opened == ["1", "2"] and win.busy  # trial 1 ran while trial 2's player is still open
     assert "sync player open" in _status(hub, "2")
     # trial 3 can still be handled meanwhile: accepted as is, it joins in the background
-    assert hub.cells["3"][3].isEnabled() and not hub.cells["2"][2].isEnabled()
-    hub.cells["3"][3].click()
+    _select(hub.table, [1])
+    assert not hub.buttons["sync"].isEnabled() and not hub.buttons["accept"].isEnabled()  # its player is open
+    _select(hub.table, [2])
+    assert hub.buttons["accept"].isEnabled()
+    hub.buttons["accept"].click()
     qtbot.waitUntil(lambda: ses.run_state.trial_status["3"] == "done", timeout=60000)
     assert win.busy
     release.set()
@@ -348,7 +353,8 @@ def test_stop_while_a_sync_player_is_open(win, tmp_path, qtbot, monkeypatch):
     _idle(qtbot, win)
     assert opened == ["1"] and set(ses.run_state.trial_status.values()) == {"needs_sync_fix"}
     assert "Trial 1: its sync was fixed but it did not run" in hub.bar.stage.text()
-    hub.cells["1"][3].click()  # Accept as is continues with the checked sync
+    _select(hub.table, [0])
+    hub.buttons["accept"].click()  # Accept as is continues with the checked sync
     _idle(qtbot, win)
     assert ses.run_state.trial_status["1"] == "done"
 
@@ -359,7 +365,8 @@ def test_changing_a_setting_after_a_run_repeats_only_later_stages(win, tmp_path,
     monkeypatch.setattr(run_bar, "error_box", lambda _p, title, text, *a: shown.append((title, text)))
     ses = _ready_project(tmp_path, 1)
     hub = _hub(win, tmp_path, ses)
-    hub.cells["1"][1].click()  # Run this trial
+    _select(hub.table, [0])
+    hub.run_button.click()  # Run selected (1)
     _idle(qtbot, win)
     assert ses.run_state.trial_status["1"] == "done"
 
@@ -445,6 +452,7 @@ def test_actions_on_several_trials(win, tmp_path, qtbot, monkeypatch):
     assert "Not ready, left out" in asked[-1] and "Trial 3" in asked[-1]
 
     _select(hub.table, [2, 3])
+    assert hub.buttons["remove"].text() == "Delete trials (2) ..."
     hub.buttons["remove"].click()  # no videos or results: removed after one confirmation
     assert [t.label for t in ses.trials] == ["1", "2"] and len(ses.participants) == 2  # participants stay
     _select(hub.table, [0])
@@ -453,7 +461,7 @@ def test_actions_on_several_trials(win, tmp_path, qtbot, monkeypatch):
     hub.table.clearSelection()
     _select(hub.table, [])
     assert not shown, shown
-    assert hub.buttons["forms"].isEnabled() and hub.buttons["add"].isEnabled()
+    assert "forms" not in hub.buttons and hub.buttons["add"].isEnabled()  # consent forms: in Participants
 
 
 def _shot(win, name):  # MOCAPAPP_SHOTS=<folder>: screenshots for the usability review

@@ -58,7 +58,7 @@ mocapapp session remove-trial --session <dir> --trial 3          # only a trial 
 mocapapp project save --session <dir> --out study.mocapproj [--step viewer]; mocapapp project show <file>
 mocapapp delete-raw --session <dir> --trial 1 [--include-originals] [--after-run]     # lists only; add --yes [--confirm CODE]
 mocapapp delete-session --session <dir> [--trial 1] [--include-originals]           # withdrawal / whole session; --yes --confirm
-mocapapp delete-trial --session <dir> --trial 3 [--include-originals]               # one trial with its results; --yes --confirm
+mocapapp delete-trial --session <dir> --trial 3[,4,5] [--include-originals]         # trials with their results; --yes --confirm
 mocapapp reminders --root <output root>                    # sessions whose raw footage is still stored
 mocapapp models [--download] [--mode balanced|all]       # pose models, needed once; then offline
 mocapapp diagnostics                                       # versions and checks for bug reports (no personal data)

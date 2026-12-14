@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QVBoxLayout,
@@ -28,6 +29,7 @@ from mocapapp.core import readiness, workflow
 from mocapapp.core.session import Trial, format_height
 from mocapapp.core.validate import suggest_trials
 from mocapapp.gui.common import (
+    DateField,
     IssueView,
     NoWheelCombo,
     clear_table,
@@ -37,6 +39,7 @@ from mocapapp.gui.common import (
     note,
     readonly,
     status_badge,
+    wait_for,
 )
 
 SUGGESTED = QColor("#e3f2fd")
@@ -94,8 +97,9 @@ class TrialDialog(QDialog):
         self.layout_box.setCurrentIndex(max(0, self.layout_box.findData(lid)))
         self.layout_box.setEnabled(open_)
         self.layout_box.currentIndexChanged.connect(lambda _: self._layout_changed())
-        self.date = QLineEdit(self.trial.date if self.trial else "")
-        self.date.setPlaceholderText("YYYY-MM-DD (empty: the day the videos were recorded)")
+        self.date = DateField(self.trial.date if self.trial else "",
+                              "YYYY-MM-DD (empty: the day the videos were recorded)")
+        self.date.setToolTip("Click to pick the day in a calendar, or type it.")
         self.date.editingFinished.connect(self._layout_changed)  # the layout-from-another-day warning follows
         last = ses.trials[-1] if ses.trials else None
         self.name = QLineEdit(self.trial.name if self.trial else (last.name if last else ""))
@@ -103,7 +107,11 @@ class TrialDialog(QDialog):
         form.addRow("Participant", self.participant)
         form.addRow("Layout", self.layout_box)
         form.addRow("Date", self.date)
-        form.addRow("Name / note", self.name)
+        form.addRow("Name", self.name)
+        self.findings = QPlainTextEdit(self.trial.findings if self.trial else "")
+        self.findings.setPlaceholderText("What went wrong with this trial and why (shown in the QA report)")
+        self.findings.setFixedHeight(self.findings.fontMetrics().lineSpacing() * 4 + 12)
+        form.addRow("Findings", self.findings)
         layout.addLayout(form)
 
         warn_row = QHBoxLayout()
@@ -311,6 +319,8 @@ class TrialDialog(QDialog):
             out["videos"] = videos
         if t is None or self.name.text().strip() != t.name:
             out["name"] = self.name.text()
+        if self.findings.toPlainText().strip() != (t.findings if t else ""):
+            out["findings"] = self.findings.toPlainText()
         if t is None or self.date.text().strip() != t.date:
             out["date"] = self.date.text().strip()
         accept = not self.accept_layout.isHidden() and self.accept_layout.isChecked()
@@ -344,13 +354,16 @@ class TrialDialog(QDialog):
         if what and not self._ask_reset(what):
             return
         ses, root = self.session, self.root
-        try:
+
+        def apply() -> None:  # in the background: reading the videos' recording dates takes a moment
             if self.trial is None:
                 who = changes["participant"]
                 trial = workflow.add_trial(ses, root, participant=None if who == NEW else who,
                                            layout=changes["layout"], name=changes["name"],
                                            date=changes["date"] or None)
                 label = trial.label
+                if changes.get("findings"):
+                    workflow.set_trial_info(ses, root, label, findings=changes["findings"])
             else:
                 label = self.label
                 if what:
@@ -359,8 +372,9 @@ class TrialDialog(QDialog):
                     workflow.assign_trial(ses, root, label, changes["participant"])
                 if "layout" in changes and changes["layout"]:
                     workflow.set_trial_layout(ses, root, label, changes["layout"])
-                if "name" in changes or "date" in changes:
-                    workflow.set_trial_info(ses, root, label, name=changes.get("name"), date=changes.get("date"))
+                if "name" in changes or "date" in changes or "findings" in changes:
+                    workflow.set_trial_info(ses, root, label, name=changes.get("name"), date=changes.get("date"),
+                                            findings=changes.get("findings"))
             self.saved = label
             videos = {(c, label): Path(f) for c, f in changes.get("videos", {}).items()
                       if Path(f).resolve() != Path(ses.trial(label).videos.get(c, "") or ".").resolve()}
@@ -370,6 +384,9 @@ class TrialDialog(QDialog):
             if changes.get("accept") or (self.trial is not None and "accept" in changes):
                 workflow.accept_layout(ses, root, label, bool(changes.get("accept")))
             self.section.win.save()
+
+        try:
+            wait_for(self, "Saving the trial ...", apply)
         except ERRORS as exc:
             error_box(self, "Trial not saved" if self.trial else "Trial not added", str(exc).strip("'\""))
             if self.saved is not None:  # added, but a video or the layout choice could not be set: show it

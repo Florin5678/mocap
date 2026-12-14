@@ -13,6 +13,7 @@ How the app handles personal data (PROJECT.md §8). This is not legal advice. Th
 | Height, pseudonym, consent record | `session.json`, `trials/trial_<label>/consent.json` | pseudonymised |
 | Participant details per trial (height, weight, handedness, age, gender, custom; 0.1.0rc13) | `session.json` (`trials[].details`), exported as `export/trials.csv` and `manifest.json` (`trials`) | pseudonymised; combined with movement data they can help identify a person, so ask only what the study needs. Removed with *Delete all data of this participant* and with a deleted trial. |
 | 3D markers, joint angles, scaled model | `pose-3d/`, `kinematics/`, `export/` | pseudonymised (movement can still identify a person) |
+| Freeze log (0.2.0) | `freezes.log` in the app's own data folder (not in a project) | no: when the window stops answering for more than a second, the time and the app's own code locations (file, line, function) are noted, never file names, values or anything about participants. *Help > Copy diagnostics* includes the last ten. |
 | Imported Pose2Sim data (Results, 0.2) | stays in its own folder; `session.json` (`linked`) keeps only its folder path and name | as the data in that folder. The app only reads it: it never copies, exports or deletes it, so the project's deletion tools do not cover it. A folder path can contain a name: keep such folders named by pseudonym. |
 
 Each participant's **pseudonym** (for example `PA26-K7M2QX4`) is pseudonymisation, not anonymisation. The signed consent form, which links the pseudonym to a name, stays with the experimenter, stored separately from the data. The app never stores names or e-mail addresses, and stores body mass only when the weight column is added (Participants, *Columns*). The researcher can replace the random pseudonym with one of their own (letters, digits, `-`, `_`; it must not be the person's name) at any time. Once signed consent is ticked or the participant has results, the app asks to confirm first, because the signed form and the exported file names carry it: the researcher writes the new pseudonym on the form, and the app renames the exported files and updates `manifest.json`, `trials.csv` and the quality report. Earlier pseudonyms are kept in `session.json` (`participants[].former_codes`) so the signed form can still be traced; copies made outside the project keep the old one. A withdrawn participant's pseudonym never changes (0.1.0rc16).
@@ -31,7 +32,7 @@ The app cannot verify the form. What happens to the raw footage follows this cho
 
 Deleting is always possible, at any time: raw footage one trial at a time, and all data one participant (with all their trials) at a time:
 
-- **in the app:** *File > Participant data and deletion*, or the buttons in Session (*Delete raw footage ...*, *Remove trial ...* for the selected trials), Participants and Results (Export tab);
+- **in the app:** *File > Participant data and deletion*, or the buttons in Session (*Delete raw footage ...*, *Delete trial ...* for the selected trials), Participants and Results (Export tab);
 - **from the command line:** the `delete-raw` and `delete-session` commands.
 
 Every deletion first lists the exact files and their sizes, in these groups:
@@ -54,7 +55,7 @@ There are three kinds of deletion:
 |---|---|---|
 | **Delete raw footage** (`delete-raw`) | (a) + (b), optionally (c) | (c) needs the pseudonym typed |
 | **Delete all data of this participant**, for withdrawal (`delete-session --trial`) | (a) + (b) + every result of every trial of that participant: the trial folders, their QA files and their exports. Optionally (c). | always type the pseudonym |
-| **Delete one trial** (Session *Remove trial ...*, `delete-trial`; 0.1.0rc13) | (a) + (b) + that trial's folder, QA files and exported files, and its row of `trials.csv`; the trial leaves the project (its participant stays). Optionally (c). | always type the pseudonym |
+| **Delete trials** (Session *Delete trial ...*, `delete-trial`; 0.1.0rc13, several at once since 0.2.0) | (a) + (b) + each trial's folder, QA files and exported files, and its row of `trials.csv`; the trials leave the project (their participants stay). Optionally (c). One list and one confirmation for all selected trials. | always typed: the pseudonym, or for trials of several participants the number of trials (`3 trials`) |
 | **Delete the whole project** (`delete-session`) | the project folder, optionally every trial's originals | type the project folder name |
 
 On the command line, nothing is deleted without `--yes`; without it, the command only lists what would go.

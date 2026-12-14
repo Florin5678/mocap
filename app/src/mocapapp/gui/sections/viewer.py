@@ -19,15 +19,18 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSlider,
     QTableView,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QTreeWidgetItemIterator,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from mocapapp.core import outputs
@@ -271,20 +274,27 @@ class Viewer(Page):
         self.columns.setHeaderHidden(True)
         self.columns.itemChanged.connect(self._column_toggled)
         self._sync_pending = False
-        self.compare_box = QCheckBox("Compare all trials")
-        self.compare_box.setToolTip("Plot the ticked columns of every trial with results (and the imported Pose2Sim "
-                                    "data) on top of each other.")
-        self.compare_box.toggled.connect(lambda _: self.plot())
+        # Compare trials (0.2.0): a drop-down list of the trials (and imported data) to plot with the one shown
+        self.compared: list[str] = []  # keys ticked there, besides the trial shown
+        self.compare_button = QToolButton()
+        self.compare_button.setText("Compare trials ...")
+        self.compare_button.setToolTip("Tick the trials (and imported Pose2Sim data) whose ticked columns are plotted "
+                                       "on top of this trial's.")
+        self.compare_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.compare_menu = QMenu(self.compare_button)
+        self.compare_menu.aboutToShow.connect(self._fill_compare)
+        self.compare_button.setMenu(self.compare_menu)
         self.speed_plot_box = QCheckBox("Plot speed (rate of change)")
         self.speed_plot_box.setToolTip("deg/s for angles, m/s for positions")
         self.speed_plot_box.toggled.connect(lambda _: self.plot())
         self.csv_button = QPushButton("Save as CSV ...")
         self.csv_button.setToolTip("The ticked columns of this trial (all columns if none is ticked), for Excel, "
-                                   "R, Python or MATLAB.")
+                                   "R, Python or MATLAB. When trials are compared: all of them in one file, with the "
+                                   "trial in the first column.")
         self.csv_button.clicked.connect(self.save_csv)
         self.folder_button = QPushButton("Open the results folder")
         self.folder_button.clicked.connect(self._open_folder)
-        for widget in (QLabel("Show"), self.dataset_box, self.filter_edit, self.columns, self.compare_box,
+        for widget in (QLabel("Show"), self.dataset_box, self.filter_edit, self.columns, self.compare_button,
                        self.speed_plot_box, self.csv_button, self.folder_button):
             left.addWidget(widget, 1 if widget is self.columns else 0)
         side_panel = QWidget()
@@ -361,6 +371,9 @@ class Viewer(Page):
         found = self.trial_box.findData(current)
         self.trial_box.setCurrentIndex(max(found, 0))
         self.trial_box.blockSignals(False)
+        keys = [key for key, _title in trials]
+        self.compared = [k for k in self.compared if k in keys]  # a trial deleted or unlinked meanwhile
+        self._compare_text()
         self.view_tab.setEnabled(bool(trials))
         self.data_tab.setEnabled(bool(trials))
         self.load_trial()
@@ -375,6 +388,7 @@ class Viewer(Page):
     def load_trial(self) -> None:
         self.timer.stop()
         self.play_button.setText("Play")
+        self._compare_text()
         if self.trial_box.currentData() is None:
             self.source_box.clear()
             self.markers = None
@@ -592,9 +606,7 @@ class Viewer(Page):
             self.canvas.draw_idle()
             self.summary.setText("")
             return
-        labels = [self.trial_box.currentData()]
-        if self.compare_box.isChecked():
-            labels = [self.trial_box.itemData(i) for i in range(self.trial_box.count())]
+        labels = self.compare_labels()
         lines = []
         for label in labels:
             try:
@@ -640,12 +652,70 @@ class Viewer(Page):
             self.cursor.set_xdata([t, t])
             self.canvas.draw_idle()
 
+    # ---------- comparing trials ----------
+
+    def keys(self) -> list[str]:
+        return [self.trial_box.itemData(i) for i in range(self.trial_box.count())]
+
+    def compare_labels(self) -> list[str]:
+        """The trial shown, then the trials ticked in Compare trials (in the list's order)."""
+        current = self.trial_box.currentData()
+        return [current] + [k for k in self.keys() if k in self.compared and k != current]
+
+    def set_compared(self, keys: list[str]) -> None:
+        self.compared = [k for k in self.keys() if k in keys]
+        self._compare_text()
+        self.plot()
+
+    def _compare_text(self) -> None:
+        n = len(self.compare_labels()) - 1 if self.trial_box.currentData() is not None else 0
+        self.compare_button.setText(f"Compare trials ({n + 1}) ..." if n else "Compare trials ...")
+
+    def _fill_compare(self) -> None:
+        """The drop-down list: a tick box per trial; it stays open while trials are ticked."""
+        menu = self.compare_menu
+        menu.clear()
+        current = self.trial_box.currentData()
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(8, 6, 8, 6)
+        bl.addWidget(QLabel("<b>Plot together with the trial shown:</b>"))
+        checks = []
+        for i in range(self.trial_box.count()):
+            key = self.trial_box.itemData(i)
+            check = QCheckBox(self.trial_box.itemText(i) + (" (shown)" if key == current else ""))
+            check.setChecked(key == current or key in self.compared)
+            check.setEnabled(key != current)
+            check.toggled.connect(lambda on, k=key: self._compare_toggled(k, on))
+            bl.addWidget(check)
+            checks.append(check)
+        row = QHBoxLayout()
+        every = QPushButton("All")
+        none = QPushButton("None")
+        every.clicked.connect(lambda: [c.setChecked(True) for c in checks if c.isEnabled()])
+        none.clicked.connect(lambda: [c.setChecked(False) for c in checks if c.isEnabled()])
+        row.addWidget(every)
+        row.addWidget(none)
+        row.addStretch()
+        bl.addLayout(row)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(box)
+        menu.addAction(action)
+
+    def _compare_toggled(self, key: str, on: bool) -> None:
+        keys = set(self.compared) | {key} if on else set(self.compared) - {key}
+        self.set_compared(sorted(keys, key=self.keys().index))
+
     def save_csv(self) -> None:
         table = self.current_table()
         if table is None:
             return
         label = self.trial_box.currentData()
         kind = "joint_angles" if self.dataset_box.currentData() == "angles" else "marker_positions"
+        labels = self.compare_labels()
+        if len(labels) > 1:  # the compared trials in one file, the trial as the first column
+            self._save_compare_csv(labels, kind, table)
+            return
         link = outputs.find_link(self.session, label) if label.startswith("i") else None
         if link:
             start = Path(link.path) / f"{Path(link.path).name}_{kind}.csv"
@@ -660,6 +730,26 @@ class Viewer(Page):
             error_box(self, "CSV not saved", str(exc))
             return
         self.win.statusBar().showMessage(f"Saved: {out}", 6000)
+
+    def _save_compare_csv(self, labels: list[str], kind: str, table: outputs.Table) -> None:
+        start = Path(self.root) / f"compare_{len(labels)}_trials_{kind}.csv"
+        name, _ = QFileDialog.getSaveFileName(self, "Save the compared trials as CSV", str(start), "CSV (*.csv)")
+        if not name:
+            return
+        tables = []
+        for key in labels:
+            try:
+                tab = table if key == labels[0] else self.current_table(key)
+            except (OSError, outputs.OutputError):
+                tab = None
+            if tab is not None:
+                tables.append((self.trial_box.itemText(self.trial_box.findData(key)), tab))
+        try:
+            out = outputs.write_compare_csv(tables, Path(name), self.ticked() or table.columns)
+        except (OSError, outputs.OutputError) as exc:
+            error_box(self, "CSV not saved", str(exc))
+            return
+        self.win.statusBar().showMessage(f"Saved {len(tables)} trials: {out}", 6000)
 
     def _open_folder(self) -> None:
         if self.trial_box.currentData() is not None:

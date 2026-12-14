@@ -62,13 +62,18 @@ def offer_models(parent: QWidget | None, ask: bool = True, on_finished=None) -> 
 
 
 def copy_diagnostics(parent: QWidget | None) -> None:
-    from mocapapp.core.diagnostics import diagnostics_text
+    from mocapapp.core.diagnostics import _scrub, diagnostics_text
+    from mocapapp.gui.watchdog import recent
 
-    QApplication.clipboard().setText(diagnostics_text(projects_folder()))
+    text = diagnostics_text(projects_folder())
+    freezes = recent(10)
+    if freezes:  # where the window stopped answering (the app's own code locations only)
+        text += "\n\nRecent freezes (longer than 1 s):\n" + _scrub("\n".join(freezes))
+    QApplication.clipboard().setText(text)
     QMessageBox.information(parent, "Diagnostics copied",
-                            "Versions and environment checks were copied to the clipboard (your user name and "
-                            "home folder are replaced; no session or participant data is included). Paste them "
-                            "into your bug report.")
+                            "Versions, environment checks and where the app recently froze (if it did) were copied "
+                            "to the clipboard (your user name and home folder are replaced; no session or "
+                            "participant data is included). Paste them into your bug report.")
 
 
 def first_start(parent: QWidget | None = None) -> None:
