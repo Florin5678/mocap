@@ -78,21 +78,24 @@ def persons_combinations(json_files_framef):
     
     n_cams = len(json_files_framef)
     
-    # amount of persons detected for each cam
-    nb_persons_per_cam = []
+    # positions of the detected persons in each file. Empty entries (all NaN: people the tracker lost, kept in
+    # place) are skipped, but the others keep their position in the file, which read_json and rewrite_json_files
+    # index by. Counting them instead (0, 1, ... n-1) pointed at the empty entries whenever they came first, so the
+    # real person was never tried (mocapapp, P&A pilot: up to 94 entries per frame, the person at entry ~83).
+    persons_per_cam = []
     for c in range(n_cams):
         try:
             with open(json_files_framef[c], 'r') as js:
                 people = json.load(js)['people']
-                people = [p for p in people if not all(np.isnan(p["pose_keypoints_2d"][::3]))]
-                nb_persons_per_cam += [len(people)]
+            persons_per_cam += [[i for i, p in enumerate(people)
+                                 if len(p.get("pose_keypoints_2d", [])) >= 3
+                                 and not all(np.isnan(p["pose_keypoints_2d"][::3]))]]
         except:
-            nb_persons_per_cam += [0]
+            persons_per_cam += [[]]
     
     # persons combinations
-    id_no_detect = [i for i, x in enumerate(nb_persons_per_cam) if x == 0]  # ids of cameras that have not detected any person
-    nb_persons_per_cam = [x if x != 0 else 1 for x in nb_persons_per_cam] # temporarily replace persons count by 1 when no detection
-    range_persons_per_cam = [range(nb_persons_per_cam[c]) for c in range(n_cams)] 
+    id_no_detect = [i for i, ids in enumerate(persons_per_cam) if not ids]  # ids of cameras that have not detected any person
+    range_persons_per_cam = [ids or [0] for ids in persons_per_cam] # temporarily one person when no detection
     personsIDs_comb = np.array(list(it.product(*range_persons_per_cam)), float) # all possible combinations of persons' ids
     personsIDs_comb[:,id_no_detect] = np.nan # -1 = persons' ids when no person detected
     

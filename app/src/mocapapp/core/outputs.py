@@ -33,7 +33,7 @@ PARTS = [
     (("wrist", "hand", "palm", "radius_lunate", "lwrist", "mwrist"), "Wrist and hand", "arm"),
     (("elbow", "forearm", "pro_sup", "ulna", "lelbow", "melbow"), "Elbow and forearm", "arm"),
     (("shoulder", "arm_", "humer", "scapula", "clav", "acromion", "deltoid"), "Shoulder and upper arm", "arm"),
-    (("lumbar", "trunk", "spine", "chest", "torso", "thorax", "back"), "Trunk", "trunk"),
+    (("lumbar", "l5_s1", "trunk", "spine", "chest", "torso", "thorax", "back"), "Trunk", "trunk"),
     (("pelvis", "asis", "psis", "sacrum"), "Pelvis", "trunk"),
     (("head", "nose", "eye", "ear", "face", "jaw", "mouth", "neck", "c7"), "Head and neck", "head"),
     (("hip", "thigh", "femur"), "Hip and thigh", "leg"),
@@ -49,8 +49,11 @@ def _side(name: str) -> tuple[str, str]:
     if len(name) > 1 and name[0] in "RL" and name[1].isupper():
         return ("right" if name[0] == "R" else "left"), name[1:]
     for suffix, side in (("_r", "right"), ("_l", "left")):
-        if name.endswith(suffix) or f"{suffix}_" in name:
-            return side, name.replace(suffix, "")
+        # only the side itself goes: arm_rot_r -> arm_rot (replacing every "_r" made it "armot", 0.2.0)
+        if name.endswith(suffix):
+            return side, name[:-len(suffix)]
+        if f"{suffix}_" in name:
+            return side, name.replace(f"{suffix}_", "_", 1)
     return "", name
 
 
@@ -276,6 +279,31 @@ def summary(table: Table, columns: list[str] | None = None) -> list[dict]:
         peak = float(np.nanmax(np.abs(v))) if (~np.isnan(v)).any() else None
         out.append({"column": name, "unit": table.unit(name), "min": lo, "max": hi, "range": hi - lo,
                     "peak_speed": peak})
+    return out
+
+
+def write_compare_csv(tables: list[tuple[str, Table]], out: Path, columns: list[str]) -> Path:
+    """Several trials in one CSV (Results > Data, Compare trials, 0.2.0): one row per frame of each trial, the
+    trial in the first column, then the time and the chosen columns. A column a trial does not have is empty."""
+    if not tables:
+        raise OutputError("Choose the trials to compare first.")
+    units = {}
+    for _name, table in tables:
+        for c, u in zip(table.columns, table.units, strict=True):
+            units.setdefault(c, u)
+    unknown = [c for c in columns if c not in units]
+    if unknown:
+        raise OutputError(f"Unknown column(s): {', '.join(unknown)}.")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["trial", "time (s)"] + [f"{c} ({units[c]})" for c in columns])
+        for name, table in tables:
+            idx = [table.columns.index(c) if c in table.columns else None for c in columns]
+            for r, t in enumerate(table.time):
+                w.writerow([name, f"{t:.5f}"] + ["" if i is None or np.isnan(table.values[r, i]) else
+                                                 f"{table.values[r, i]:.6g}" for i in idx])
     return out
 
 

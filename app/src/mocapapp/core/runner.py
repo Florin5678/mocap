@@ -57,8 +57,14 @@ def stage_inputs(session: Session, stage: str, label: str | None = None) -> str:
             "filtering": [st.filter.type, st.filter.cutoff_hz, st.filter.order],
             "markerAugmentation": [st.use_augmentation],
             "kinematics": [st.use_augmentation, True] + (["simple model"] if st.simple_model else [])}.get(stage, [])
-    if stage == "triangulation" and label is not None:  # the trial's cameras and their solved positions (layout)
+    if stage in ("personAssociation", "triangulation") and label is not None:
+        # the trial's cameras and their solved positions (layout): matching the person across cameras uses them too
         deps += triangulation_deps([(slot, cam.id, lc.result) for slot, cam, lc in session.trial_cameras(label)])
+    if stage == "personAssociation":
+        # Pose2Sim matched people by their count instead of their position in the file, so the real person was
+        # often never tried and later steps kept only the longest stretch that worked (fixed 2026-12): every trial
+        # matched before then runs again from this step
+        deps.append(ASSOCIATION_FIX)
     return json.dumps(deps)
 
 
@@ -67,11 +73,18 @@ def slots(session: Session, label: str) -> list[str]:
     return [slot for slot, _c, _lc in session.trial_cameras(label)]
 
 
+ASSOCIATION_FIX = "people by position"
+
+
 def stale_stages(session: Session, label: str) -> list[str]:
     """Finished stages whose settings were changed since they ran (sessions from before 0.1.0rc6 count as current)."""
     record = session.run_state.stage_settings.get(label, {})
-    return [s for s in session.run_state.stage_done.get(label, [])
-            if s in record and record[s] != stage_inputs(session, s, label)]
+    out = []
+    for s in session.run_state.stage_done.get(label, []):
+        if s not in record or record[s] == stage_inputs(session, s, label):
+            continue
+        out.append(s)
+    return out
 
 
 KEYPOINT_TITLES = {"Body_with_feet": "Body with feet", "Whole_body_wrist": "Whole body with wrists",

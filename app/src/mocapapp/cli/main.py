@@ -668,7 +668,8 @@ def _delete(args: argparse.Namespace, scope: str) -> int:
         if scope == "raw":
             plan = deletion.plan_raw(session, root, args.trial, args.include_originals, after_run=args.after_run)
         elif scope == "trial":
-            plan = deletion.plan_trial(session, root, args.trial, args.include_originals)
+            labels = [x.strip() for x in args.trial.split(",") if x.strip()]  # several: one list, one --confirm
+            plan = deletion.plan_trials(session, root, labels, args.include_originals)
         elif args.trial:
             plan = deletion.plan_participant(session, root, args.trial, args.include_originals)
         else:
@@ -1072,9 +1073,9 @@ def build_parser() -> argparse.ArgumentParser:
                                                "session (dry run unless --yes)")
     ds.add_argument("--trial", help="only this participant (withdrawal); omit to delete the whole session")
     ds.set_defaults(func=_cmd_delete_session)
-    dt = sub.add_parser("delete-trial", help="remove one trial with its videos, results and exports; the "
-                                             "participant's other trials stay (dry run unless --yes)")
-    dt.add_argument("--trial", required=True)
+    dt = sub.add_parser("delete-trial", help="remove trials with their videos, results and exports; the "
+                                             "participants' other trials stay (dry run unless --yes)")
+    dt.add_argument("--trial", required=True, help="a trial number, or several: 2,3,5")
     dt.set_defaults(func=_cmd_delete_trial)
     for p in (dr, ds, dt):
         p.add_argument("--session", required=True)

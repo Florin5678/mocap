@@ -140,6 +140,7 @@ class Trial(BaseModel):
     retention_until: str | None = None
     raw_deleted_at: str | None = None  # working copies + overlays + 2D keypoints deleted (§8.4)
     details: dict[str, str] = Field(default_factory=dict)  # DetailField.key -> value for this trial (0.1.0rc13)
+    findings: str = ""  # the researcher's notes on what went wrong with this trial and why; shown in the QA report
     _person: Participant | None = PrivateAttr(default=None)
 
     @property

@@ -96,9 +96,14 @@ def test_camera_moved_between_trials_uses_a_second_layout(tmp_path, capsys):
     session.run_state.stage_settings["2"] = {st: runner.stage_inputs(session, st, "2") for st in runner.STAGES}
     session.run_state.trial_status["2"] = "done"
     assert not runner.stale_stages(session, "2")
+    # matching the person across cameras uses their positions too, and every match made before Pose2Sim's person
+    # numbering was fixed is made again
+    session.run_state.stage_settings["2"]["personAssociation"] = "[]"
+    assert runner.stale_stages(session, "2") == ["personAssociation"]
+    session.run_state.stage_settings["2"]["personAssociation"] = runner.stage_inputs(session, "personAssociation", "2")
     workflow.set_extrinsic_video(session, root, "L2", "cam01", raw / "cam01" / "extrinsic.mp4")
     assert session.run_state.trial_status["2"] == "partial"
-    assert runner.stale_stages(session, "2")[0] == "triangulation"
+    assert runner.stale_stages(session, "2")[:2] == ["personAssociation", "triangulation"]
     assert service.layout_state(session, root, "L2")["Layout 1 (copy): cam01"] == "extrinsics missing"
     assert service.layout_state(session, root, "L1") == {f"Layout 1: {c}": "ready" for c in CAMS}
 
@@ -118,3 +123,22 @@ def test_camera_moved_between_trials_uses_a_second_layout(tmp_path, capsys):
     session = load_session(root)
     assert service.layout_scene(session, "L1").unit == "cm" and service.layout_scene(session, "L2").unit == "m"
     assert layout.trial_calib("1").is_file()
+
+    # a position saved with the clicked points behind the camera (solved before the solver kept them in front) is
+    # solved again from its clicks when the project opens, and the layout's trials get new calibration files
+    import dataclasses
+
+    import cv2
+
+    from mocapapp.core.calibration.extrinsics import save_result
+
+    good = load_result(work, "cam02")
+    turn = np.diag([-1.0, 1.0, -1.0])  # half a turn about the camera's vertical axis: everything is behind it
+    rot = cv2.Rodrigues(turn @ cv2.Rodrigues(np.array(good.rotation))[0])[0].ravel()
+    save_result(dataclasses.replace(good, rotation=rot.tolist(), translation=(turn @ np.array(good.translation))
+                                    .tolist()), work)
+    notes = workflow.repair_camera_positions(session, root)
+    assert len(notes) == 1 and "behind the camera" in notes[0] and notes[0].startswith("cam02 in Layout 1")
+    np.testing.assert_allclose(load_result(work, "cam02").camera_position, CAMS["cam02"], atol=0.1)
+    assert layout.trial_calib("1").is_file()
+    assert workflow.repair_camera_positions(load_session(root), root) == []  # nothing more to do

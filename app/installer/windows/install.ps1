@@ -12,7 +12,7 @@ the setup), it then removes the earlier installation's programs from the old fol
 touched.
 #>
 param(
-    [string]$Ref = "mocapapp-v0.2.0rc3",           # git tag (or branch) of https://github.com/Florin5678/mocap
+    [string]$Ref = "mocapapp-v0.2.0rc4",           # git tag (or branch) of https://github.com/Florin5678/mocap
     [string]$Source = "",                          # use a local checkout instead of downloading (testing)
     [string]$Prefix = (Join-Path $env:LOCALAPPDATA "mocapapp"),
     [switch]$NoModels,

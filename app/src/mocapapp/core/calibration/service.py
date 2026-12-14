@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from mocapapp.core.calibration import calibfile, extrinsics, intrinsics
 from mocapapp.core.calibration.scene_points import Scene, check_scene
@@ -203,6 +204,48 @@ def run_extrinsics(session: Session, root: Path, layout: str, camera: str, click
     cv2.imwrite(str(review_image(root, layout, camera)), extrinsics.draw_review(frame, result))
     _invalidate_trials(session, root, [t.label for t in session.trials_with_layout(layout)])
     return result
+
+
+def _behind(session: Session, layout: str, result: extrinsics.ExtrinsicsResult) -> bool:
+    """Any clicked point of this saved position behind the camera (impossible: the fit went wrong)."""
+    pts = {p.label: p.xyz for p in layout_scene(session, layout).points}
+    clicked = [pts[c["label"]] for c in result.clicks if c.get("u") is not None and c.get("label") in pts]
+    if not clicked:
+        return False
+    return bool(np.any(extrinsics.depths(np.array(clicked, float), result.rotation, result.translation) <= 0))
+
+
+def repair_positions(session: Session, root: Path) -> list[str]:
+    """Camera positions saved with the clicked points behind the camera are solved again from their clicks, now
+    that the solver keeps them in front (P&A pilot: one such camera broke every trial of its layout). Trials of a
+    changed layout lose their calibration files (the caller writes them again). Returns plain-language notes."""
+    notes = []
+    for lay in session.layouts:
+        changed = False
+        for lc in lay.cameras:
+            saved = position_result(root, lay.id, lc.camera)
+            try:
+                if saved is None or not _behind(session, lay.id, saved):
+                    continue
+                new = _solve(session, root, lay.id, lc.camera, [extrinsics.Click(**c) for c in saved.clicks],
+                             saved.frame_index, saved.overridden)
+            except Exception:  # noqa: BLE001 - anything: leave it as it was; its warning still shows
+                continue
+            if _behind(session, lay.id, new):
+                continue  # no fit in front of the camera: probably mirrored axes, which the warning explains
+            changed = True
+            try:
+                frame = extrinsics.read_frame(layout_video(root, lay.id, lc.camera), new.frame_index)
+                cv2.imwrite(str(review_image(root, lay.id, lc.camera)), extrinsics.draw_review(frame, new))
+            except Exception:  # noqa: BLE001 - the review picture is optional
+                pass
+            pos = ", ".join(f"{v:.2f}" for v in new.camera_position)
+            notes.append(f"{camera_title(session, lc.camera)} in {lay.name}: its saved position put the clicked "
+                         f"points behind the camera, so it was solved again from your clicks: now at ({pos}) m, "
+                         f"error {new.rms_cm:.1f} cm ({new.rms_px:.1f} px).")
+        if changed:
+            _invalidate_trials(session, root, [t.label for t in session.trials_with_layout(lay.id)])
+    return notes
 
 
 def resolve_layout(session: Session, root: Path, layout: str, cameras: list[str] | None = None) -> None:

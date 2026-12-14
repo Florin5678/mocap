@@ -443,7 +443,7 @@ mocapapp delete-session --session <dir>              # withdrawal
 | R6 | **No intrinsic recalibration of a camera that is already used** (see §16.2 for "used"). To recalibrate, duplicate the camera and calibrate the copy. |
 | R7 | **Layouts:** what today's Extrinsic calibration page does (reference points, click points, review image, errors). A layout says which cameras are used and where they stood, so **trials show only the layout**; the cameras follow from it. |
 | R8 | **Warn when a trial reuses a layout** recorded on another day (including one imported from another project): "Were the cameras set up again? Record new extrinsic videos." The researcher can **override** it (*Use this layout anyway*); the override is recorded with the trial. |
-| R9 | **Trials table** (Session): one row per trial; **trial numbers are fixed** (folders and results are named after them), with a free-text **name/note**; a **Status** column: *not ready (what is missing), ready, running, needs sync fix, done, out of date*. *Run this trial*, *Fix sync ...* and *Accept as is* stay in the row. Rows are **multi-selectable** so one action applies to several trials. A **Duplicate** action. Clicking a row opens a **trial panel** with its videos, checks and state. |
+| R9 | **Trials table** (Session): one row per trial; **trial numbers are fixed** (folders and results are named after them), with a free-text **name/note**; a **Status** column: *not ready (what is missing), ready, running, needs sync fix, done, out of date*. *Run this trial*, *Fix sync ...* and *Accept as is* stay in the row *(0.2.0: the row buttons went; the same actions are the buttons above the table, on the selected trials)*. Rows are **multi-selectable** so one action applies to several trials. A **Duplicate** action. Clicking a row opens a **trial panel** with its videos, checks and state. |
 | R10 | **Add-trial row** under the table, pre-filled from the previous trial and editable before **Add**. Participant default: the previous trial's participant while they have fewer trials than *trials per participant*, otherwise a new participant (random pseudonym). The participant field is **highlighted**. |
 | R11 | **Participants table:** random pseudonyms (editable, as now), mandatory **Height**, optional columns via *Edit columns ...* (weight, handedness, age, gender, custom), consent form buttons. Consent in **one drop-down column**: *Not signed yet / Signed, delete footage / Signed, keep footage*, same rules as today's three columns. |
 | R12 | **Details stay stored per trial** (as now). Differences between days are recorded with custom columns. **No per-trial override UI.** |
@@ -471,13 +471,13 @@ mocapapp delete-session --session <dir>              # withdrawal
 ### 16.3 Sections
 
 **Session** (home)
-- Trials table (R9) with columns: Trial, Name/note, Participant, Layout, Status, row buttons (Run this trial, Fix sync ..., Accept as is). Header fixed, scrolls.
+- Trials table (R9) with columns: Trial, Name, Participant, Layout, Date, Status (0.2.0: no row buttons). Header fixed, scrolls.
 - **Add trial ...** (R10) opens the trial dialog, pre-filled from the previous trial. Videos for each layout camera are suggested by number (today's name rule) and confirmed in the dialog.
-- Actions on selected trials: Run, Add trial ..., Edit ..., Duplicate, Check and copy videos, Delete raw footage ..., Remove trial ..., Generate consent forms. (0.2.0rc3: the add row and *Change layout* were replaced by the dialog.)
+- Actions on selected trials: Run, Add trial ..., Edit ..., Duplicate, Check and copy videos, Delete raw footage ..., Delete trial ... (several in one go, 0.2.0). (0.2.0rc3: the add row and *Change layout* were replaced by the dialog; 0.2.0: consent forms only in Participants.)
 - Buttons: **Session settings ...**, **Run** (runs the selected trials; with none selected, every ready trial), and the **Start over (ignore finished stages)** checkbox next to it (R19).
 - Sync reminder next to the trials table: record a sync cue such as a clap at the start of every video (R18; no tick).
 - Bottom bar (R15): current stage and trial, overall progress, **Stop**, *Show Pose2Sim's own output*, time and disk estimate.
-- Empty project: a short checklist (add cameras → calibrate → reference points → layout → participants → first trial) linking to each section; sidebar badges (✓ or "N to do").
+- Empty project: a short checklist (add cameras → calibrate → reference points → layout → participants → first trial) linking to each section; sidebar badges ("N to do"; 0.2.0: no ✓).
 
 **Trial dialog** (*Edit ...* or a double-click; until 0.2.0rc3 a panel under the table): participant, layout, date, name/note; video per camera (choose, suggested ones highlighted); *Check videos* results (fps, resolution vs the camera's calibration, length, sync); copy status and disk space; per-trial summary (today's *Before you run*); state and messages; layout-from-another-day warning with *Use this layout anyway* (R8). A change that invalidates the trial's results (participant, layout, videos) warns, offers *Delete results and continue*, and asks to confirm again.
 

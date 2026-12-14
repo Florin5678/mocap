@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from mocapapp.core.media import MediaError, ProbeInfo, is_video, probe, recording_time
-from mocapapp.core.session import Session
+from mocapapp.core.session import Layout, Session
 
 ROLES = ("intrinsic", "extrinsic")
 CLOUD_MARKERS = ("onedrive", "dropbox", "google drive", "googledrive", "icloud", "icloud drive")
@@ -300,6 +300,22 @@ def _used_cameras(session: Session) -> list:
     return [c for c in session.cameras if c.id in used]
 
 
+def _videos_chosen(session: Session, camera: str) -> bool:
+    """Every trial that still needs this camera's video has one chosen."""
+    for t in session.trials:
+        lay = session.trial_layout(t.label)
+        if t.raw_present and not t.withdrawn_at and lay is not None and camera in lay.camera_ids():
+            if not t.videos.get(camera):
+                return False
+    return True
+
+
+def _copy_kept(original: str, copy: Path | None) -> bool:
+    """A calibration video whose original is gone while the project still holds its copy: the copy is
+    used, as for a finished trial's videos, so moving or deleting the original folders does not block new trials."""
+    return copy is not None and not Path(original).is_file() and copy.is_file()
+
+
 def validate(session: Session, session_root: Path | None = None, do_probe: bool = True) -> Report:
     """Check all inputs and resolve calibration videos and trial mapping in `session` (modified in place)."""
     report = Report()
@@ -311,11 +327,18 @@ def validate(session: Session, session_root: Path | None = None, do_probe: bool 
                        "Choose the layout it was recorded with.")
     _check_layouts(session, report)
     used = _used_cameras(session)
+    by_hand = _keep_mapping(session) or len({t.layout for t in session.trials if t.raw_present and t.layout}) != 1
     for cam in used:
         if not cam.source_dir:
             continue
         a = Path(cam.source_dir).resolve()
-        if not a.is_dir():
+        if not a.is_dir() and by_hand and _videos_chosen(session, cam.id):
+            # the folder is only searched for videos by name; every trial has its own already (P&A pilot: the
+            # camera folders were moved twice, and each move stopped every new trial)
+            report.add("info", cam.name, f"Folder {a} no longer exists. Each trial's chosen videos are used, and the "
+                       "project's copies of the calibration videos.", "To find videos by their names again, choose "
+                       "the camera's folder again (Cameras > Edit).")
+        elif not a.is_dir():
             report.add("error", cam.name, f"Folder {a} does not exist.", "Pick the camera's folder again.")
         elif in_cloud_folder(a):
             report.add("warning", cam.name, "Folder is inside a cloud-synced folder (OneDrive, Dropbox, Google Drive "
@@ -326,10 +349,14 @@ def validate(session: Session, session_root: Path | None = None, do_probe: bool 
     scans = {c.id: _scan(c) for c in used}
 
     # Rules 1-3: calibration videos and trial candidates
+    paths = Layout(session_root) if session_root is not None else None
     for cam in used:
         scan = scans[cam.id]
         ref = cam.intrinsic
-        if ref is not None and ref.origin == "manual":
+        if ref is not None and _copy_kept(ref.file, paths and paths.camera_input(cam.id)):
+            report.add("info", f"{cam.name} intrinsic", f"The original video {Path(ref.file).name} is gone. The copy "
+                       "in the project is used, so the lens calibration stays.")
+        elif ref is not None and ref.origin == "manual":
             if not Path(ref.file).is_file():
                 report.add("action", f"{cam.name} intrinsic", f"The chosen file {ref.file} no longer exists.",
                            "Choose the file again.")
@@ -356,7 +383,12 @@ def validate(session: Session, session_root: Path | None = None, do_probe: bool 
             continue
         for lc in lay.cameras:
             cam = session.camera(lc.camera)
-            if lc.extrinsic is not None and not Path(lc.extrinsic.file).is_file():
+            if lc.extrinsic is not None and _copy_kept(lc.extrinsic.file,
+                                                       paths and paths.layout_input(lay.id, cam.id)):
+                report.add("info", f"{lay.name} {cam.name} extrinsic", f"The original video "
+                           f"{Path(lc.extrinsic.file).name} is gone. The copy in the project is used, so the "
+                           "layout's calibration stays.")
+            elif lc.extrinsic is not None and not Path(lc.extrinsic.file).is_file():
                 report.add("action", f"{lay.name} {cam.name} extrinsic",
                            f"The chosen file {lc.extrinsic.file} no longer exists.", "Choose the file again.")
                 lc.extrinsic = None
@@ -377,6 +409,8 @@ def validate(session: Session, session_root: Path | None = None, do_probe: bool 
              if _layout_trials(session, lay.id) for lc in lay.cameras if lc.extrinsic]
     seen_pairs = set()
     for cam, role, ref in refs:
+        if not Path(ref.file).is_file():
+            continue  # original gone: the project's copy is used (checked above)
         try:
             fp = file_fingerprint(Path(ref.file))
         except OSError as exc:

@@ -21,6 +21,10 @@ from mocapapp.core.session import atomic_write_text
 PASS_CM, WARN_CM = 1.0, 2.5
 OUTLIER_FACTOR = 3.0  # a point whose error is > 3x the median of the others is reported
 FLIP_IMPROVEMENT = 3.0  # a flip must cut the error at least 3x to be suggested
+# The best fit may put the points behind the camera although one in front fits almost as well (P&A pilot, 8 points:
+# 24.0 px behind, 28.8 px in front). The one in front is used unless it is this much worse: then the axes are
+# probably mirrored, and the warning says so.
+FRONT_TOLERANCE = 1.5
 
 
 class ExtrinsicsError(Exception):
@@ -87,6 +91,28 @@ def _solve(objp_m: np.ndarray, imgp: np.ndarray, K: np.ndarray, D: np.ndarray):
     return r, t, dists, rms
 
 
+def _solve_in_front(objp_m: np.ndarray, imgp: np.ndarray, K: np.ndarray, D: np.ndarray):
+    """The best fit with every point in front of the camera (other PnP methods, refined), or None."""
+    best = None
+    for flag in (cv2.SOLVEPNP_SQPNP, cv2.SOLVEPNP_EPNP):
+        try:
+            ok, r, t = cv2.solvePnP(objp_m * 1000, imgp, K, D, flags=flag)
+            if not ok:
+                continue
+            r, t = cv2.solvePnPRefineLM(objp_m * 1000, imgp, K, D, r, t)
+        except cv2.error:
+            continue
+        r, t = r.flatten(), t.flatten() / 1000
+        if np.any(depths(objp_m, r, t) <= 0):
+            continue
+        proj = cv2.projectPoints(objp_m, r, t, K, D)[0].reshape(-1, 2)
+        dists = np.linalg.norm(proj - imgp.reshape(-1, 2), axis=1)
+        rms = float(np.sqrt(np.mean(dists ** 2)))
+        if best is None or rms < best[3]:
+            best = (r, t, dists, rms)
+    return best
+
+
 def depths(objp_m: np.ndarray, r, t) -> np.ndarray:
     """Distance of each point in front of the camera; negative = behind it."""
     R = cv2.Rodrigues(np.asarray(r, float))[0]
@@ -119,6 +145,10 @@ def solve_camera(camera: str, scene: Scene, clicks: list[Click], K, D, frame_ind
     objp = np.array([pts[c.label].xyz for c in visible], dtype=np.float64)
     imgp = np.array([[c.u, c.v] for c in visible], dtype=np.float64)
     r, t, dists, rms = _solve(objp, imgp, K, D)
+    if np.any(depths(objp, r, t) <= 0):  # impossible: a camera sees only what is in front of it
+        front = _solve_in_front(objp, imgp, K, D)
+        if front is not None and front[3] <= FRONT_TOLERANCE * max(rms, 1.0):
+            r, t, dists, rms = front
     rms_cm = _rms_cm(rms, objp, r, t, K)
     warnings: list[str] = []
 

@@ -147,6 +147,47 @@ def test_changed_sources_are_prepared_again(tmp_path):
     assert "take9.mp4" in stamp and load_session(root).trials[0].mapping_method == "manual"
 
 
+def test_gone_calibration_videos_use_the_project_copies(tmp_path):
+    """Originals of calibration videos removed after they were copied: the copies are used (trial 13, P&A pilot)."""
+    from mocapapp.core.validate import validate
+
+    dirs = _cams(tmp_path)
+    root, session = create_session(NewSession(out_root=tmp_path / "s", n_participants=1, camera_dirs=dirs,
+                                              heights=["1.7"]))
+    prepare_session(session, root, progress=lambda m: None)
+    layout = Layout(root)
+    copies = [layout.camera_input("cam01"), layout.layout_input("L1", "cam01")]
+    stamps = [c.stat().st_mtime_ns for c in copies]
+    (dirs[0] / "intrinsic.mp4").unlink()
+    (dirs[0] / "extrinsic.mp4").unlink()
+
+    report = validate(session, root)
+    assert report.ok, [str(i) for i in report.issues]
+    gone = [i.where for i in report.issues if "is gone. The copy in the project is used" in i.what]
+    assert gone == ["cam01 intrinsic", f"{session.layout('L1').name} cam01 extrinsic"]
+    assert session.camera("cam01").intrinsic is not None and session.layout("L1").entry("cam01").extrinsic
+    report, plan = prepare_session(session, root, progress=lambda m: None)
+    assert report.ok and plan is not None and inputs_ready(session, root)
+    assert [c.stat().st_mtime_ns for c in copies] == stamps  # kept, not copied again
+
+    # without the copy it still asks for the video
+    copies[0].unlink()
+    report = validate(session, root)
+    assert not report.ok and any(i.where == "cam01 intrinsic" and i.level == "action" for i in report.issues)
+
+
+def test_choosing_the_projects_own_copy_never_deletes_it(tmp_path):
+    dirs = _cams(tmp_path)
+    root, session = create_session(NewSession(out_root=tmp_path / "s", n_participants=1, camera_dirs=dirs,
+                                              heights=["1.7"]))
+    prepare_session(session, root, progress=lambda m: None)
+    copy = Layout(root).camera_input("cam02")
+    session.camera("cam02").intrinsic.file = str(copy)
+    session.camera("cam02").intrinsic.origin = "manual"
+    report, plan = prepare_session(session, root, progress=lambda m: None)
+    assert report.ok and plan is not None and copy.is_file() and inputs_ready(session, root)
+
+
 def test_sample_session_layout(tmp_path, monkeypatch):
     """Without the 30 s conversion: the sample session is marked imported and assembled."""
     from mocapapp.core import sample
@@ -164,3 +205,40 @@ def test_sample_session_layout(tmp_path, monkeypatch):
 
     assert set(calibration_state(session, root).values()) == {"ready"}
     assert (Layout(root).trial("1") / "calibration" / "Calib_scene.toml").is_file()
+
+
+def test_moved_camera_folder_with_chosen_videos_does_not_block(tmp_path):
+    """P&A pilot: the camera folders were moved twice; every trial had its own videos chosen, yet each move stopped
+    every new trial with 'Folder ... does not exist'."""
+    import shutil
+
+    from mocapapp.core.validate import validate
+
+    dirs = _cams(tmp_path)
+    root, session = create_session(NewSession(out_root=tmp_path / "s", n_participants=1, camera_dirs=dirs,
+                                              heights=["1.7"]))
+    prepare_session(session, root, progress=lambda m: None)
+    moved = tmp_path / "elsewhere" / "cam1"
+    shutil.move(str(dirs[0]), str(moved))
+    trial = session.trials[0]
+    trial.videos["cam01"], trial.mapping_method = str(moved / "run1.mp4"), "manual"
+
+    report = validate(session, root)
+    assert report.ok, [str(i) for i in report.issues]
+    assert any(i.where == "cam01" and i.level == "info" and "no longer exists" in i.what for i in report.issues)
+
+    # a trial without a video for that camera still needs the folder
+    trial.videos.pop("cam01")
+    report = validate(session, root)
+    assert any(i.where == "cam01" and i.level == "error" for i in report.issues)
+
+
+def test_a_copy_stays_when_only_the_originals_time_changed():
+    from mocapapp.core.assemble import _same_source
+
+    old = '{"source": "D:\\\\cam01\\\\extrinsic.mp4", "size": 40330354, "mtime": 1795080422, "fps": null}'
+    moved_back = '{"source": "D:\\\\cam01\\\\extrinsic.mp4", "size": 40330354, "mtime": 1796732396, "fps": null}'
+    other = '{"source": "D:\\\\cam01\\\\extrinsic.mp4", "size": 40330355, "mtime": 1795080422, "fps": null}'
+    assert _same_source(old, moved_back, frame_rate=False) and _same_source(old, moved_back, frame_rate=True)
+    assert not _same_source(old, other, frame_rate=False)
+    assert not _same_source(old, old.replace('"fps": null', '"fps": 30.0'), frame_rate=True)

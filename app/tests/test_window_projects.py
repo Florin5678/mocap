@@ -223,7 +223,7 @@ def test_calibrate_cameras_and_layout_in_the_window(win, tmp_path, qtbot, monkey
     lays = win.section("layouts")
     assert lays.table.item(0, 5).text() in ("PASS", "CHECK (usable)")
     assert "Ready" in lays.state.text()
-    assert win.badges()["layouts"] == TICK and "Layouts    " + TICK in win.sidebar.item(3).text()
+    assert win.badges()["layouts"] == TICK and win.sidebar.item(3).text() == "Layouts"  # 0.2.0: no tick shown
     saved = load_session(root)  # everything was saved by the core functions
     assert saved.layout("L1").entry("cam02").result["status"] in ("ok", "warn")
 

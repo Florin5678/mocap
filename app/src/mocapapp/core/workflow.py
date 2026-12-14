@@ -895,10 +895,12 @@ def accept_layout(session: Session, root: Path | None, label: str, accept: bool 
 
 
 def set_trial_info(session: Session, root: Path | None, label: str, name: str | None = None,
-                   date: str | None = None) -> None:
+                   date: str | None = None, findings: str | None = None) -> None:
     trial = session.trial(label)
     if name is not None:
         trial.name = name.strip()
+    if findings is not None:
+        trial.findings = findings.strip()
     if date is not None:
         trial.date = check_date(date)
         trial.date_manual = bool(date)
@@ -1485,6 +1487,20 @@ def place_camera(session: Session, root: Path, layout: str, camera: str, clicks,
     finally:
         save_session(session, root)
     return result
+
+
+def repair_camera_positions(session: Session, root: Path) -> list[str]:
+    """On opening a project: camera positions saved with the points behind the camera are solved again (see
+    service.repair_positions) and the trials' calibration files written again. Saves only when something changed."""
+    from mocapapp.core.calibration import service
+
+    if session.calibration_source != "app":
+        return []
+    notes = service.repair_positions(session, root)
+    if notes:
+        service.write_calibration(session, root)
+        save_session(session, root)
+    return notes
 
 
 def set_layout_points(session: Session, root: Path, layout: str, scene, preset: str = "") -> list[str]:

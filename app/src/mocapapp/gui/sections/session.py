@@ -50,7 +50,7 @@ from mocapapp.gui.sections.run_bar import RunBar
 from mocapapp.gui.trial_dialog import TrialDialog
 
 TITLES = {"session": "Session", "participants": "Participants", "cameras": "Cameras", "layouts": "Layouts"}
-COLUMNS = ["Trial", "Name / note", "Participant", "Layout", "Date", "Status", "", "", ""]
+COLUMNS = ["Trial", "Name", "Participant", "Layout", "Date", "Status"]  # actions: the buttons above (0.2.0)
 STATUS = 5
 RUNS_AGAIN = ("ready", "failed", "stopped", "out of date")  # Run with nothing selected runs these
 ERRORS = (ValueError, KeyError, OSError)
@@ -180,8 +180,9 @@ class SessionSection(Section):
         run_row = QHBoxLayout()
         self.run_button = QPushButton("Run ready trials")
         self.run_button.setMinimumHeight(34)
-        self.run_button.setToolTip("Runs the selected trials; with none selected, every trial that is ready (or "
-                                   "failed, stopped, or out of date). Trials that are not ready are left out.")
+        self.run_button.setToolTip("Runs (or continues) the selected trials; with none selected, every trial that "
+                                   "is ready (or failed, stopped, or out of date). Trials that are not ready are left "
+                                   "out; the others are not touched.")
         self.run_button.clicked.connect(self.run_clicked)
         self.start_over = QCheckBox("Start over (ignore finished stages)")
         self.start_over.setToolTip("Computes every stage again, also those already finished. Without it, a run "
@@ -212,10 +213,9 @@ class SessionSection(Section):
                  "synchronisation, in the background."),
                 ("raw", "Delete raw footage ...", self.delete_raw, "Deletes the working copies of the selected "
                  "trials' videos; the 3D results are kept. One confirmation per trial."),
-                ("remove", "Remove trial ...", self.remove, "Removes the selected trials. A trial with videos or "
-                 "results is deleted with its data (you type the pseudonym)."),
-                ("forms", "Consent forms ...", self.forms, "One PDF with the consent forms of the selected trials' "
-                 "participants (none selected: every participant)."),
+                ("remove", "Delete trial ...", self.remove, "Deletes the selected trials, all in one go: one list "
+                 "of what goes and one confirmation (you type the pseudonym). Trials without videos or results only "
+                 "leave the project."),
         ):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -281,20 +281,7 @@ class SessionSection(Section):
             state = QLabel()
             state.setWordWrap(True)
             self.table.setCellWidget(r, STATUS, state)
-            one = QPushButton("Run this trial")
-            one.setToolTip("Runs (or continues) only this trial. The other trials are not touched.")
-            one.clicked.connect(lambda _=False, lb=t.label: self._start([lb]))
-            fix = QPushButton("Fix sync ...")
-            fix.setToolTip("Opens Pose2Sim's synchronisation player, where the offsets can be corrected (also for a "
-                           "trial that failed, stopped or finished after its synchronisation). The later steps then "
-                           "run again in the background.")
-            fix.clicked.connect(lambda _=False, lb=t.label: self.bar.check_sync([lb]))
-            accept = QPushButton("Accept as is")
-            accept.setToolTip("Continues with the automatic synchronisation.")
-            accept.clicked.connect(lambda _=False, lb=t.label: self.bar.accept_sync([lb]))
-            for c, b in enumerate((one, fix, accept), STATUS + 1):
-                self.table.setCellWidget(r, c, b)
-            self.cells[t.label] = (state, one, fix, accept)
+            self.cells[t.label] = state
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(STATUS, QHeaderView.ResizeMode.Stretch)  # the status takes the free width
@@ -320,20 +307,15 @@ class SessionSection(Section):
         return trial.raw_present and not trial.withdrawn_at and readiness.trial_ready(self.session, self.root, label)
 
     def show_status(self) -> None:
-        """Status column (with live run progress, R15), row buttons and the action buttons."""
+        """Status column (with live run progress, R15) and the action buttons."""
         if self.session is None:
             return
-        busy = self.win.busy
         labels = {t.label for t in self.session.trials}
-        for label, (state, one, fix, accept) in self.cells.items():
+        for label, state in self.cells.items():
             if label not in labels:
                 continue
             status, msg = self._status(label)
             state.setText(status_badge(status) + (f" - {html.escape(msg)}" if msg else ""))
-            one.setEnabled(not busy and status != "needs sync fix" and self.runnable(label))
-            # also during a run: the trial joins it (§6.6)
-            fix.setEnabled(status not in ("not ready", "ready", "running") and self.bar.sync_checkable(label))
-            accept.setEnabled(status == "needs sync fix" and self.bar.sync_eligible(label))
         self._enable()
 
     def sync_labels(self, check: bool = False) -> list[str]:
@@ -369,15 +351,16 @@ class SessionSection(Section):
         self.buttons["add"].setEnabled(not busy)
         self.buttons["edit"].setEnabled(n == 1)  # while the app works it opens to look (Save waits)
         self.buttons["check"].setEnabled(not busy and bool(self.session.trials))
-        self.buttons["forms"].setEnabled(bool(self.session.active_participants))
         for key, text in (("sync", "Fix sync"), ("accept", "Accept sync as is")):
             sync = self.sync_labels(check=key == "sync")
             self.buttons[key].setEnabled(bool(sync))
             self.buttons[key].setText(text + (f" ({len(sync)})" if len(sync) > 1 else "") + (" ..." if key == "sync"
                                                                                               else ""))
-        for key, text in (("duplicate", "Duplicate"), ("remove", "Remove trial"), ("raw", "Delete raw footage"),
+        for key, text in (("duplicate", "Duplicate"), ("remove", "Delete trial"), ("raw", "Delete raw footage"),
                           ("check", "Check and copy videos")):
             dots = " ..." if key in ("remove", "raw") else ""
+            if key == "remove" and n > 1:
+                text = "Delete trials"
             self.buttons[key].setText(text + (f" ({n})" if n > 1 else "") + dots)
 
     def changed(self, keep: list[str] | None = None) -> None:
@@ -466,28 +449,22 @@ class SessionSection(Section):
         self.changed(keep=labels)
 
     def remove(self) -> None:
+        """Delete the selected trials in one go (0.2.0): one list and one confirmation for all of them."""
         from mocapapp.gui.privacy_dialog import DeleteDialog
 
         labels = self.selected()
-        with_data = [lb for lb in labels if workflow.trial_has_data(self.session, self.root, lb)]
-        empty = [lb for lb in labels if lb not in with_data]
-        if empty and confirm(self, "Remove trial" + ("s" if len(empty) > 1 else ""),
-                             f"Remove trial(s) {', '.join(empty)}? They have no copied videos or results yet; the "
-                             "recordings in the camera folders and the participants are not touched.", "Remove"):
-            for_each(self, "Not removed", empty,
+        if not labels:
+            return
+        if any(workflow.trial_has_data(self.session, self.root, lb) for lb in labels):
+            # with their data: the exact list, the pseudonym typed once, deleted in the background
+            DeleteDialog(self, self.session, self.root, "trial", labels=labels).exec()
+        elif confirm(self, "Delete trial" + ("s" if len(labels) > 1 else ""),
+                     f"Delete trial{'s' if len(labels) > 1 else ''} {', '.join(labels)}? "
+                     f"{'They have' if len(labels) > 1 else 'It has'} no copied videos or results yet; the recordings "
+                     "in the camera folders and the participants are not touched.", "Delete"):
+            for_each(self, "Not deleted", labels,
                      lambda lb: workflow.remove_empty_trial(self.session, self.root, lb), ERRORS)
-        for label in with_data:  # deleted with their data: one confirmation each, with the pseudonym typed
-            if DeleteDialog(self, self.session, self.root, "trial", label).exec() != QDialog.DialogCode.Accepted:
-                break
         self.changed(keep=[])
-
-    def forms(self) -> None:
-        codes = list(dict.fromkeys(self.session.trial(lb).code for lb in self.selected()
-                                   if not self.session.trial(lb).withdrawn_at))
-        if len(codes) == 1:
-            self.win.save_consent_pdf(codes[0])
-        else:
-            self.win.save_all_consent_pdfs(codes or None)
 
     # ---------- running ----------
 

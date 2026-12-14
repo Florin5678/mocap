@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -60,6 +61,7 @@ class Item:
     size: int
     is_dir: bool = False
     camera: str = ""  # originals only (the log never stores their paths)
+    files: int = 1  # files in it (a folder): the progress of the deletion counts them
 
 
 @dataclass
@@ -122,16 +124,39 @@ def human_size(n: int) -> str:
     return f"{n:.1f} GB"
 
 
+def _tree_size(folder: str) -> tuple[int, int]:
+    """(bytes, files) below a folder. os.scandir: on Windows the sizes come with the directory listing (no stat
+    per file); rglob + stat took about 12 s for a trial's 18,000 keypoint files (0.2.0)."""
+    total = count = 0
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        b, n = _tree_size(e.path)
+                        total, count = total + b, count + n
+                    elif e.is_file(follow_symlinks=False):
+                        total, count = total + e.stat(follow_symlinks=False).st_size, count + 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total, count
+
+
 def _size(path: Path) -> int:
     if path.is_dir():
-        return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+        return _tree_size(str(path))[0]
     return path.stat().st_size
 
 
 def _item(group: str, path: Path, camera: str = "") -> Item | None:
     if not path.exists():
         return None
-    return Item(group, path, _size(path), path.is_dir(), camera)
+    if path.is_dir():
+        size, files = _tree_size(str(path))
+        return Item(group, path, size, True, camera, files)
+    return Item(group, path, path.stat().st_size, False, camera)
 
 
 # ---------- what belongs to which group ----------
@@ -195,7 +220,9 @@ def _without_double_count(raw: list[Item], results: list[Item]) -> list[Item]:
     results = [r for r in results if r.path not in raw_paths]
     for r in results:
         if r.is_dir:
-            r.size -= sum(i.size for i in raw if r.path in i.path.parents)
+            inside = [i for i in raw if r.path in i.path.parents]
+            r.size -= sum(i.size for i in inside)
+            r.files = max(1, r.files - sum(i.files for i in inside))
     return results
 
 
@@ -328,22 +355,41 @@ def plan_participant(session: Session, root: Path, label: str, include_originals
 def plan_trial(session: Session, root: Path, label: str, include_originals: bool = False) -> DeletionPlan:
     """Delete one trial and everything made from it (0.1.0rc13): its working copies, keypoints, results, QA
     and exported files. The trial is then removed from the session; the participant's other trials stay."""
-    _check_trial(session, label)
-    trial = session.trial(label)
-    plan = DeletionPlan("trial", root, [label], [trial.code])
-    if len([t for t in session.trials if t.label != label]) == 0:
-        plan.blockers.append("This is the only trial of the session. Delete the whole session instead.")
-    raw = _working(session, root, label) + _derived(root, label)
-    plan.items = raw + _without_double_count(raw, _results(session, root, label, only_trial=True))
-    if include_originals:
-        plan.items += _originals(session, label)
-    plan.confirm_text = trial.code  # results are deleted too: always type the pseudonym
+    return plan_trials(session, root, [label], include_originals)
+
+
+def trials_confirm_text(session: Session, labels: list[str]) -> str:
+    """What is typed to delete these trials: the pseudonym when they are one participant's, else 'N trials'."""
+    codes = {session.trial(lb).code for lb in labels}
+    return codes.pop() if len(codes) == 1 else f"{len(labels)} trials"
+
+
+def plan_trials(session: Session, root: Path, labels: list[str], include_originals: bool = False) -> DeletionPlan:
+    """Delete several trials at once (0.2.0): one list and one confirmation, each trial with everything made from
+    it, as plan_trial. A trial without copied videos or results is only removed from the session."""
+    labels = list(dict.fromkeys(labels))
+    if not labels:
+        raise DeletionError("Choose the trials to delete.")
+    for label in labels:
+        _check_trial(session, label)
+    plan = DeletionPlan("trial", root, labels, [session.trial(lb).code for lb in labels])
+    if not [t for t in session.trials if t.label not in labels]:
+        plan.blockers.append(("This is the only trial of the session." if len(labels) == 1 else
+                              "These are all the trials of the session.") + " Delete the whole session instead.")
+    for label in labels:
+        raw = _working(session, root, label) + _derived(root, label)
+        plan.items += raw + _without_double_count(raw, _results(session, root, label, only_trial=True))
+        if include_originals:
+            plan.items += _originals(session, label)
+    plan.confirm_text = trials_confirm_text(session, labels)  # results are deleted too: always typed
     plan.warnings += _cloud_warning(session, root, include_originals)
-    if not include_originals and any(Path(f).exists() for f in session.trial(label).videos.values() if f):
+    if not include_originals and any(Path(f).exists() for lb in labels
+                                     for f in session.trial(lb).videos.values() if f):
         plan.notes.append("The original recordings in the camera folders are not included. Include them to delete "
                           "them too.")
-    plan.notes.append(f"Trial {label} is removed from the session; the other trials keep their numbers. The "
-                      "calibration videos are kept.")
+    which = f"Trial {labels[0]} is" if len(labels) == 1 else f"Trials {', '.join(labels)} are"
+    plan.notes.append(f"{which} removed from the session; the other trials keep their numbers. The calibration "
+                      "videos are kept.")
     return plan
 
 
@@ -375,18 +421,45 @@ def _on_rm_error(func, path, _exc):
     func(path)
 
 
-def _remove(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(path, onexc=_on_rm_error)
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)  # read-only files (common on Windows/SD-card copies)
+        os.unlink(path)
+
+
+def _remove_tree(folder: str, tick: Callable[[], None]) -> None:
+    """Delete a folder file by file (tick after each: the progress bar), then the emptied folders."""
+    with os.scandir(folder) as it:
+        entries = list(it)
+    for e in entries:
+        if e.is_dir(follow_symlinks=False):
+            _remove_tree(e.path, tick)
         else:
-            shutil.rmtree(path, onerror=_on_rm_error)
-    else:
+            _unlink(e.path)
+            tick()
+    try:
+        os.rmdir(folder)
+    except PermissionError:
+        os.chmod(folder, stat.S_IWRITE)
+        os.rmdir(folder)
+
+
+def _remove(path: Path, tick: Callable[[], None] | None = None) -> None:
+    tick = tick or (lambda: None)
+    if path.is_dir() and not path.is_symlink():
         try:
-            path.unlink()
-        except PermissionError:
-            os.chmod(path, stat.S_IWRITE)
-            path.unlink()
+            _remove_tree(str(path), tick)
+        except OSError:  # what is left (a file that was in use): once more with Python's own handling
+            if path.exists():
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(path, onexc=_on_rm_error)
+                else:
+                    shutil.rmtree(path, onerror=_on_rm_error)
+    else:
+        _unlink(str(path))
+        tick()
 
 
 def _confirmed(plan: DeletionPlan, typed: str | None) -> bool:
@@ -395,24 +468,41 @@ def _confirmed(plan: DeletionPlan, typed: str | None) -> bool:
     return (typed or "").strip().casefold() == plan.confirm_text.casefold()
 
 
-def execute(plan: DeletionPlan, session: Session, typed: str | None = None) -> DeletionResult:
-    """Carry out a plan made by plan_raw/plan_trial/plan_participant/plan_session. Refuses unmet safeguards."""
+Progress = Callable[[int, int, str], None]  # files deleted, files in all, what happens now
+
+
+def execute(plan: DeletionPlan, session: Session, typed: str | None = None,
+            progress: Progress | None = None) -> DeletionResult:
+    """Carry out a plan made by plan_raw/plan_trial(s)/plan_participant/plan_session. Refuses unmet safeguards.
+    progress(done, total, text) follows the files as they are deleted (called from the thread that runs this)."""
     if plan.blockers:
         raise DeletionError("Not deleted yet: " + " ".join(plan.blockers) + (
             "" if plan.scope == "trial" else " Finish and export the results first, or delete on request instead."))
     if not _confirmed(plan, typed):
-        what = "the session folder name" if plan.scope == "session" else "the pseudonym"
+        what = "the session folder name" if plan.scope == "session" else \
+            "the number of trials" if plan.confirm_text.endswith(" trials") else "the pseudonym"
         raise DeletionError(f"Not deleted: type {what} exactly ({plan.confirm_text}) to confirm.")
     result = DeletionResult()
     deleted: list[Item] = []
+    failed: list[Item] = []
+    total, done = max(1, sum(i.files for i in plan.items)), [0]
+    report = progress or (lambda *_: None)
+
+    def tick() -> None:
+        done[0] += 1
+        if done[0] % 50 == 0 or done[0] == total:  # often enough for a smooth bar, rarely enough to cost nothing
+            report(min(done[0], total), total, f"Deleting {min(done[0], total):,} of {total:,} files ...")
+
+    report(0, total, f"Deleting {total:,} files ...")
     for item in plan.items:
         try:
             if item.path.exists():
-                _remove(item.path)
+                _remove(item.path, tick)
             deleted.append(item)
             result.deleted += 1
             result.bytes += item.size
         except OSError as exc:
+            failed.append(item)
             result.failures.append(f"{item.path}: {exc.strerror or exc}. Close any program that has it open "
                                    "(video player, Explorer preview) and delete again.")
     if plan.scope == "session":
@@ -424,14 +514,18 @@ def execute(plan: DeletionPlan, session: Session, typed: str | None = None) -> D
                 folder.rmdir()
 
     now = datetime.now().isoformat(timespec="seconds")
+    report(total, total, "Updating the project ...")
     if plan.scope == "trial":
         from mocapapp.core.workflow import drop_trial
 
-        label = plan.labels[0]
         log_deletion(plan, deleted, result, now)
-        _forget_exports(plan.root, plan.codes[0], label)
-        if not result.failures:  # otherwise the trial stays, so the deletion can be repeated
-            drop_trial(session, plan.root, label)
+        layout = Layout(plan.root)
+        for label, code in zip(plan.labels, plan.codes, strict=True):
+            _forget_exports(plan.root, code, label)
+            tdir, inputs = layout.trial(label), layout.trial_input(label, "x").parent
+            if not any(i.path == tdir or tdir in i.path.parents or inputs in i.path.parents
+                       or i.path.name.startswith(f"trial_{label}_") for i in failed):
+                drop_trial(session, plan.root, label)  # otherwise it stays, so the deletion can be repeated
         _refresh_qa(session, plan.root)
         return result
     trial = session.trial(plan.labels[0])
@@ -471,6 +565,7 @@ def log_deletion(plan: DeletionPlan, deleted: list[Item], result: DeletionResult
     entry = {
         "at": when, "scope": plan.scope, "trial": plan.labels[0], "code": plan.codes[0], "groups": groups,
         **({"trials": plan.labels} if len(plan.labels) > 1 and plan.scope != "session" else {}),
+        **({"codes": plan.codes} if len(set(plan.codes)) > 1 and plan.scope == "trial" else {}),
         "paths": [_relative(i.path, plan.root) for i in deleted if i.group != "originals"],
         "originals_deleted_for": sorted({i.camera for i in deleted if i.group == "originals"}),
         "failures": len(result.failures),
